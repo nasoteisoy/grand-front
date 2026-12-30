@@ -1,111 +1,62 @@
-// Grand Front Simulation: Strict Chain of Command, Competent Officers, Hybrid On/Off-screen Combat
+// Grand Front r2 simulation: large armies, strict chain of command, competent officers.
 (function () {
   const GF = window.GF = window.GF || {};
   const { U, STYLES, REASONS, LOC_TYPES, dist, clamp } = GF;
   const S = GF.Sim = {};
+  S.fx = [];
+  S.events = [];
+  let G = null, W = null, C = null;
 
-  S.fx = [];       // transient visual FX (tracers, booms, pings)
-  S.events = [];   // short event log for subtle feed
-  let G = null;    // state
-  let W = null;    // world
-
-  const BLUE_GG_NAMES = ['GG. Kael', 'GG. Mireya', 'GG. Thorne', 'GG. Solis'];
-  const RED_GG_NAMES  = ['GG. Vark', 'GG. Drax', 'GG. Orla', 'GG. Korr'];
-  const BLUE_GEN_NAMES = ['Gen. Vance', 'Gen. Lira', 'Gen. Rook', 'Gen. Tessa', 'Gen. Bram', 'Gen. Yara', 'Gen. Holt', 'Gen. Nessa', 'Gen. Cole', 'Gen. Faye'];
-  const RED_GEN_NAMES  = ['Gen. Krag', 'Gen. Vex', 'Gen. Marn', 'Gen. Syla', 'Gen. Dorn', 'Gen. Rask', 'Gen. Turo', 'Gen. Zira', 'Gen. Blek', 'Gen. Norn'];
+  const GG_NAMES = [['Kael', 'Mireya', 'Thorne', 'Solis'], ['Vark', 'Drax', 'Orla', 'Korr']];
+  const GEN_NAMES = [
+    ['Vance', 'Lira', 'Rook', 'Tessa', 'Bram', 'Yara', 'Holt', 'Nessa'],
+    ['Krag', 'Vex', 'Marn', 'Syla', 'Dorn', 'Rask', 'Turo', 'Zira']
+  ];
+  const CAP_NAMES = [
+    ['Hale', 'Morrow', 'Pike', 'Sorrel', 'Dane', 'Ellis', 'Falk', 'Greer', 'Hart', 'Ives', 'Jory', 'Kest', 'Lorne', 'Maddox', 'Noll', 'Oakes',
+     'Pryce', 'Quill', 'Rhys', 'Sten', 'Tamsin', 'Ulric', 'Voss', 'Wynn', 'Yorick', 'Zell', 'Arden', 'Bly', 'Corin', 'Dell', 'Ember', 'Fenn'],
+    ['Grimm', 'Harrow', 'Iskra', 'Jarek', 'Kova', 'Lusk', 'Mordec', 'Nyx', 'Orrin', 'Pell', 'Quar', 'Riven', 'Skarn', 'Thane', 'Ulva', 'Vorn',
+     'Wrait', 'Xan', 'Yarrow', 'Zeph', 'Brakk', 'Cinder', 'Draven', 'Esk', 'Falkor', 'Gorim', 'Helka', 'Ivor', 'Juno', 'Karn', 'Leth', 'Morg']
+  ];
   const STYLE_LIST = ['defender', 'spearhead', 'ambusher', 'flanker'];
 
-  function nid() { return G.nid++; }
-  function other(side) { return 1 - side; }
+  const nid = () => G.nid++;
+  const other = s => 1 - s;
 
-  // Cached lookups rebuilt each tick
-  let C = null;
   function rebuildCache() {
-    C = {
-      off: Object.create(null),
-      children: Object.create(null),
-      squadsByCap: Object.create(null),
-      capsByLoc: Object.create(null),
-      gensByReg: Object.create(null),
-      offStr: Object.create(null),
-      offMaxStr: Object.create(null),
-      offPos: Object.create(null),
-      locStr: [],
-      regStr: []
-    };
-    for (let i = 0; i < W.locs.length; i++) {
-      C.capsByLoc[i] = [];
-      C.locStr.push([0, 0]);
-    }
-    for (let i = 0; i < W.regions.length; i++) {
-      C.gensByReg[i] = [];
-      C.regStr.push([0, 0]);
-    }
-    for (const o of G.offs) {
-      C.off[o.id] = o;
-      C.children[o.id] = [];
-      C.squadsByCap[o.id] = [];
-      C.offStr[o.id] = 0;
-      C.offMaxStr[o.id] = 0;
-    }
-    for (const o of G.offs) {
-      if (o.up && C.children[o.up]) C.children[o.up].push(o);
-      if (o.rank === 'gen' && o.region >= 0) C.gensByReg[o.region].push(o);
-      if (o.rank === 'cap' && o.loc >= 0) C.capsByLoc[o.loc].push(o);
-    }
+    C = { off: {}, kids: {}, squads: {}, offStr: {}, offMax: {}, offCount: {}, locStr: [], regStr: [], locCaps: [] };
+    for (let i = 0; i < W.locs.length; i++) { C.locStr.push([0, 0]); C.locCaps.push([]); }
+    for (let i = 0; i < W.regions.length; i++) C.regStr.push([0, 0]);
+    for (const o of G.offs) { C.off[o.id] = o; C.kids[o.id] = []; C.squads[o.id] = []; C.offStr[o.id] = 0; C.offMax[o.id] = 0; C.offCount[o.id] = 0; }
+    for (const o of G.offs) if (o.up && C.kids[o.up]) C.kids[o.up].push(o);
     for (const u of G.units) {
-      const list = C.squadsByCap[u.cap];
-      if (!list) continue;
-      list.push(u);
-      const def = U[u.type];
-      const s = def.str * (0.35 + 0.65 * clamp(u.hp / u.maxHp, 0, 1));
-      C.offStr[u.cap] += s;
-      C.offMaxStr[u.cap] += def.str;
-    }
-    // Roll up strength strictly along the chain: Squad -> Cap -> Gen -> GG
-    for (const o of G.offs) {
-      if (o.rank === 'cap') {
-        const s = C.offStr[o.id];
-        if (o.loc >= 0) C.locStr[o.loc][o.side] += s;
-        if (o.region >= 0) C.regStr[o.region][o.side] += s;
-        C.offPos[o.id] = { x: o.x, y: o.y };
-        if (o.up) {
-          C.offStr[o.up] = (C.offStr[o.up] || 0) + s;
-          C.offMaxStr[o.up] = (C.offMaxStr[o.up] || 0) + C.offMaxStr[o.id];
-        }
-      }
+      const l = C.squads[u.cap]; if (!l) continue;
+      l.push(u);
+      const d = U[u.type];
+      C.offStr[u.cap] += d.str * (0.35 + 0.65 * clamp(u.hp / u.maxHp, 0, 1));
+      C.offMax[u.cap] += d.str;
+      C.offCount[u.cap]++;
     }
     for (const o of G.offs) {
-      if (o.rank === 'gen') {
-        const kids = C.children[o.id];
-        if (kids.length) {
-          let sx = 0, sy = 0;
-          for (const k of kids) { sx += k.x; sy += k.y; }
-          o.x = sx / kids.length; o.y = sy / kids.length;
-        } else if (o.region >= 0) {
-          o.x = W.regions[o.region].cx; o.y = W.regions[o.region].cy;
-        }
-        C.offPos[o.id] = { x: o.x, y: o.y };
-        if (o.up) {
-          C.offStr[o.up] = (C.offStr[o.up] || 0) + C.offStr[o.id];
-          C.offMaxStr[o.up] = (C.offMaxStr[o.up] || 0) + C.offMaxStr[o.id];
-        }
-      }
+      if (o.rank !== 'cap') continue;
+      const s = C.offStr[o.id];
+      if (o.loc >= 0) { C.locStr[o.loc][o.side] += s; C.locCaps[o.loc].push(o); }
+      if (o.region >= 0) C.regStr[o.region][o.side] += s;
+      const g = C.off[o.up];
+      if (g) { C.offStr[g.id] += s; C.offMax[g.id] += C.offMax[o.id]; C.offCount[g.id] += C.offCount[o.id]; }
     }
     for (const o of G.offs) {
-      if (o.rank === 'gg') {
-        const kids = C.children[o.id];
-        const th = W.theaters[o.theater];
-        if (kids.length) {
-          let sx = 0, sy = 0;
-          for (const k of kids) { sx += k.x; sy += k.y; }
-          o.x = sx / kids.length; o.y = sy / kids.length;
-        } else {
-          o.x = o.side === 0 ? th.x0 + 1800 : th.x1 - 1800;
-          o.y = th.cy;
-        }
-        C.offPos[o.id] = { x: o.x, y: o.y };
-      }
+      if (o.rank !== 'gen') continue;
+      const kids = C.kids[o.id];
+      if (kids.length) { let sx = 0, sy = 0, w = 0; for (const k of kids) { const ww = Math.max(0.5, C.offStr[k.id]); sx += k.x * ww; sy += k.y * ww; w += ww; } o.x = sx / w; o.y = sy / w; }
+      else { o.x = W.regions[o.region].cx; o.y = W.regions[o.region].cy; }
+      const gg = C.off[o.up];
+      if (gg) { C.offStr[gg.id] += C.offStr[o.id]; C.offMax[gg.id] += C.offMax[o.id]; C.offCount[gg.id] += C.offCount[o.id]; }
+    }
+    for (const o of G.offs) {
+      if (o.rank !== 'gg') continue;
+      const kids = C.kids[o.id];
+      if (kids.length) { let sx = 0, sy = 0; for (const k of kids) { sx += k.x; sy += k.y; } o.x = sx / kids.length; o.y = sy / kids.length; }
     }
     return C;
   }
@@ -113,304 +64,218 @@
 
   function addEvent(text, side, x, y) {
     S.events.unshift({ t: G.time, text, side, x, y });
-    if (S.events.length > 24) S.events.length = 24;
+    if (S.events.length > 30) S.events.length = 30;
+  }
+  S.log = addEvent;
+
+  // ---------- Setup ----------
+  const COMP_FRONT = [
+    ['inf', 'inf', 'inf', 'veh', 'veh', 'arty'],
+    ['inf', 'inf', 'inf', 'inf', 'veh', 'arty'],
+    ['inf', 'inf', 'veh', 'veh', 'veh', 'inf'],
+    ['inf', 'inf', 'inf', 'veh', 'arty', 'arty']
+  ];
+  const COMP_REAR = [
+    ['inf', 'inf', 'inf', 'veh', 'veh'],
+    ['inf', 'inf', 'inf', 'veh', 'arty'],
+    ['inf', 'inf', 'inf', 'inf', 'veh']
+  ];
+
+  function addSquad(cap, type, hp) {
+    const d = U[type];
+    const u = { id: nid(), side: cap.side, type, cap: cap.id, x: cap.x, y: cap.y, hp: hp || d.hp, maxHp: d.hp, cd: Math.random() * 0.8, ox: 0, oy: 0, seed: Math.random() * 1000 };
+    G.units.push(u);
+    return u;
   }
 
-  function makeCompanySquads(cap, types) {
-    const n = types.length;
-    for (let i = 0; i < n; i++) {
-      const t = types[i], def = U[t];
-      const ang = (i / Math.max(1, n)) * Math.PI * 2;
-      const rad = 28 + (i % 2) * 18;
-      const dx = Math.cos(ang) * rad, dy = Math.sin(ang) * rad;
-      G.units.push({
-        id: nid(),
-        side: cap.side,
-        type: t,
-        cap: cap.id,
-        x: cap.x + dx,
-        y: cap.y + dy,
-        dx, dy,
-        hp: def.hp,
-        maxHp: def.hp,
-        cd: Math.random() * 0.6
-      });
-    }
-  }
-
-  function createCaptain(gen, locId, name, squadTypes) {
+  function createCaptain(gen, locId, comp) {
     const loc = W.locs[locId];
+    const names = CAP_NAMES[gen.side];
     const cap = {
-      id: nid(),
-      side: gen.side,
-      rank: 'cap',
-      name,
-      style: gen.style,
-      up: gen.id,
-      theater: gen.theater,
-      region: gen.region,
-      loc: locId,
-      targetLoc: locId,
-      path: [],
-      x: loc.x + (gen.side === 0 ? -24 : 24),
-      y: loc.y + (Math.random() - 0.5) * 36,
-      stance: 'hold',
-      reason: null,
-      hidden: false,
-      ambushReady: false,
-      inCombat: false,
-      peakStr: 0,
-      orderLock: 0
+      id: nid(), side: gen.side, rank: 'cap', name: names[G.capNameIdx[gen.side]++ % names.length],
+      style: gen.style, up: gen.id, theater: gen.theater, region: loc.region,
+      loc: locId, targetLoc: locId, path: [], x: loc.x, y: loc.y,
+      stance: 'hold', reason: null, hidden: false, ambushReady: false, inCombat: false,
+      peakStr: comp.reduce((a, t) => a + U[t].str, 0), orderLock: 0, face: gen.side === 0 ? -Math.PI / 2 : Math.PI / 2,
+      slot: 0, formKey: ''
     };
     G.offs.push(cap);
-    makeCompanySquads(cap, squadTypes);
-    cap.peakStr = squadTypes.reduce((a, t) => a + U[t].str, 0);
+    for (const t of comp) addSquad(cap, t);
     return cap;
   }
 
   S.newGame = function (seed) {
     W = GF.generateWorld(seed || 42);
     S.W = W;
-    S.fx.length = 0;
-    S.events.length = 0;
-
+    S.fx.length = 0; S.events.length = 0;
     G = S.G = {
-      seed: W.seed,
-      time: 0,
-      nid: 1,
-      speed: 0.5,       // slow default pace
-      paused: false,
-      calmUntil: 45,    // 45s calm opening
-      supply: [220, 220],
-      losses: [0, 0],
-      offs: [],
-      units: [],
-      convoys: [],
-      warnings: [],
-      reserves: {},     // locId -> [{ type }]
-      winner: -1,
-      aiTimer: 0,
-      offscreenTimer: 0,
-      incTimer: 0,
+      v: 2, seed: W.seed, time: 0, nid: 1, speed: 0.5, paused: false, calmUntil: 60,
+      supply: [260, 260], losses: [0, 0], offs: [], units: [], convoys: [], warnings: [],
+      reserves: {}, winner: -1, aiTimer: 0, offTimer: 0, incTimer: 0, reinfTimer: 0,
+      capNameIdx: [0, 0],
       locsState: W.locs.map(l => ({ owner: l.owner, fort: l.fort, cap: l.cap })),
-      regsOwner: W.regions.map(r => r.owner)
+      stats: { reasons: { 0: {}, 1: {} }, attacks: { 0: 0, 1: 0 }, badAttacks: { 0: 0, 1: 0 }, retreats: { 0: 0, 1: 0 }, proposals: 0, captures: { 0: 0, 1: 0 }, reinf: { 0: 0, 1: 0 } },
+      blueMode: 'manual'
     };
+    for (const loc of W.locs) if (loc.type === 'base') G.reserves[loc.id] = [{ type: 'inf' }, { type: 'inf' }, { type: 'veh' }, { type: 'arty' }, { type: 'inf' }, { type: 'veh' }];
 
-    // Initialize reserves at every base
-    for (const loc of W.locs) {
-      if (loc.type === 'base') {
-        G.reserves[loc.id] = [
-          { type: 'inf' }, { type: 'inf' }, { type: 'veh' }, { type: 'arty' }
-        ];
-      }
-    }
-
-    // Create 4 Grand Generals per side (1 per Theater), 2 Generals per Theater per side, and Captains under them
-    let bGenIdx = 0, rGenIdx = 0;
     for (let ti = 0; ti < 4; ti++) {
-      const th = W.theaters[ti];
-      const bStyle = STYLE_LIST[ti % STYLE_LIST.length];
-      const rStyle = STYLE_LIST[(ti + 2) % STYLE_LIST.length];
-
       for (let side = 0; side < 2; side++) {
         const gg = {
-          id: nid(),
-          side,
-          rank: 'gg',
-          name: side === 0 ? BLUE_GG_NAMES[ti] : RED_GG_NAMES[ti],
-          style: side === 0 ? bStyle : rStyle,
-          up: 0,
-          theater: ti,
-          region: -1,
-          x: side === 0 ? th.x0 + 1800 : th.x1 - 1800,
-          y: th.cy,
-          auto: side === 1, // Blue GG starts Manual (you in charge), Red GG is Auto
-          stance: 'hold',
-          targetReg: -1,
-          reason: null,
-          proposal: null,   // { targetReg, fromReg, genId, reason, createdAt }
-          prepAttack: null, // Red warning before big attack
-          needsHelp: false,
-          helpComing: 0
+          id: nid(), side, rank: 'gg', name: GG_NAMES[side][ti], style: STYLE_LIST[(ti + side * 2) % 4], up: 0,
+          theater: ti, region: -1, x: 0, y: 0, auto: side === 1, stance: 'hold', targetReg: -1, reason: null,
+          proposal: null, prepAttack: null, needsHelp: false, helpComing: 0, lastAttack: -999
         };
         G.offs.push(gg);
-
-        // Rear General (col 0 for Blue, col 3 for Red) & Front General (col 1 for Blue, col 2 for Red)
-        const rearRegId = th.regions[side === 0 ? 0 : 3];
-        const frontRegId = th.regions[side === 0 ? 1 : 2];
-        const genPairs = [
-          { regId: rearRegId, isFront: false, style: STYLE_LIST[(ti + 1) % 4] },
-          { regId: frontRegId, isFront: true, style: gg.style }
-        ];
-
-        for (const gp of genPairs) {
-          const reg = W.regions[gp.regId];
-          const gName = side === 0 ? BLUE_GEN_NAMES[bGenIdx++ % BLUE_GEN_NAMES.length] : RED_GEN_NAMES[rGenIdx++ % RED_GEN_NAMES.length];
+        // rear row: blue row 3, red row 0. front row: blue row 2, red row 1
+        const rear = ti * 4 + (side === 0 ? 3 : 0);
+        const front = ti * 4 + (side === 0 ? 2 : 1);
+        [[rear, false], [front, true]].forEach(([rid, isFront], gi) => {
+          const reg = W.regions[rid];
           const gen = {
-            id: nid(),
-            side,
-            rank: 'gen',
-            name: gName,
-            style: gp.style,
-            up: gg.id,
-            theater: ti,
-            region: gp.regId,
-            x: reg.cx,
-            y: reg.cy,
-            stance: 'hold',
-            targetReg: gp.regId,
-            targetLoc: reg.locs[0],
-            reason: null,
-            needsHelp: false,
-            helpComing: 0,
-            orderLock: 0
+            id: nid(), side, rank: 'gen', name: GEN_NAMES[side][ti * 2 + gi], style: isFront ? gg.style : STYLE_LIST[(ti + gi + 1) % 4],
+            up: gg.id, theater: ti, region: rid, homeRegion: rid, x: reg.cx, y: reg.cy, stance: 'hold', targetReg: rid,
+            targetLoc: reg.locs[0], reason: null, needsHelp: false, helpComing: 0, orderLock: 0, front: isFront, peakStr: 0, retreatUntil: 0
           };
           G.offs.push(gen);
-
-          // Captains strictly under this General
-          const capCount = gp.isFront ? 3 : 2;
-          const compList = gp.isFront
-            ? [
-                ['inf', 'inf', 'veh', 'veh'],
-                ['inf', 'inf', 'veh', 'arty'],
-                ['inf', 'inf', 'inf', 'veh']
-              ]
-            : [
-                ['inf', 'inf', 'veh'],
-                ['inf', 'veh', 'arty']
-              ];
-          for (let ci = 0; ci < capCount; ci++) {
-            const locId = reg.locs[ci % reg.locs.length];
-            const cName = 'Capt. ' + ['A', 'B', 'C', 'D'][ci] + '-' + reg.name.slice(0, 3);
-            createCaptain(gen, locId, cName, compList[ci]);
+          const n = isFront ? 4 : 3;
+          const comps = isFront ? COMP_FRONT : COMP_REAR;
+          // spread captains over the region's key locations, front captains prefer crossings/passes
+          const order = reg.locs.slice().sort((a, b) => {
+            const sc = l => (['crossing', 'pass'].includes(W.locs[l].type) ? 3 : W.locs[l].type === 'base' ? 2 : 1) + (isFront ? frontness(l, side) : 0);
+            return sc(b) - sc(a);
+          });
+          for (let ci = 0; ci < n; ci++) {
+            const cap = createCaptain(gen, order[ci % order.length], comps[ci % comps.length]);
+            cap.slot = ci;
           }
-        }
+        });
       }
     }
-
-    // Give Theater 1 (Central Plains) Front Blue General a friendly slight need for reinforcements after 8s? No, start fair, let fights or user orders drive it.
     rebuildCache();
-    addEvent('War begun. 45s calm opening — review your 4 Grand Generals.', 0, W.W * 0.5, W.H * 0.5);
+    for (const o of G.offs) if (o.rank === 'gen') o.peakStr = C.offStr[o.id];
+    layoutAll(true);
+    addEvent('War begun. Calm opening: review your 4 Grand Generals.', 0, W.W / 2, W.H / 2);
     return G;
   };
+  function frontness(lid, side) {
+    // closer to the front river => higher
+    const l = W.locs[lid];
+    return -Math.abs(l.y - W.H * 0.5) / 1000;
+  }
 
-  // ---------- Queries & Helpers ----------
-  S.getOfficer = id => (C && C.off[id]) || G.offs.find(o => o.id === id) || null;
-  S.getChildren = id => (C && C.children[id]) || [];
-  S.getSquadsUnder = function (offId) {
-    const o = S.getOfficer(offId);
-    if (!o) return [];
-    if (o.rank === 'cap') return C.squadsByCap[o.id] || [];
-    const out = [];
-    if (o.rank === 'gen') {
-      for (const cap of (C.children[o.id] || [])) {
-        for (const u of (C.squadsByCap[cap.id] || [])) out.push(u);
-      }
-    } else if (o.rank === 'gg') {
-      for (const gen of (C.children[o.id] || [])) {
-        for (const cap of (C.children[gen.id] || [])) {
-          for (const u of (C.squadsByCap[cap.id] || [])) out.push(u);
-        }
-      }
-    }
-    return out;
-  };
-
+  // ---------- Queries ----------
+  S.getOfficer = id => (C && C.off[id]) || (G && G.offs.find(o => o.id === id)) || null;
+  S.getChildren = id => (C && C.kids[id]) || [];
   S.getCaptainsUnder = function (offId) {
     const o = S.getOfficer(offId);
     if (!o) return [];
     if (o.rank === 'cap') return [o];
-    if (o.rank === 'gen') return C.children[o.id] || [];
+    if (o.rank === 'gen') return (C.kids[o.id] || []).slice();
     const out = [];
-    for (const gen of (C.children[o.id] || [])) {
-      for (const cap of (C.children[gen.id] || [])) out.push(cap);
-    }
+    for (const g of (C.kids[o.id] || [])) for (const c of (C.kids[g.id] || [])) out.push(c);
     return out;
   };
+  S.getSquadsUnder = function (offId) {
+    const out = [];
+    for (const c of S.getCaptainsUnder(offId)) for (const u of (C.squads[c.id] || [])) out.push(u);
+    return out;
+  };
+  S.strength = id => (C && C.offStr[id]) || 0;
 
-  // Compute valid targets for an officer (used to light up tappable targets on map)
   S.getValidTargets = function (offId) {
     const o = S.getOfficer(offId);
     if (!o || o.side !== 0) return { regions: [], locs: [], officers: [] };
     if (o.rank === 'gg') {
-      // Valid targets: regions in this theater + adjacent theater regions + enemy GGs in this theater
-      const th = W.theaters[o.theater];
-      const regs = new Set(th.regions);
-      for (const rid of th.regions) {
-        for (const adj of W.regions[rid].adj) regs.add(adj);
-      }
-      const officers = G.offs.filter(x => x.rank === 'gg' && x.id !== o.id && (x.theater === o.theater || Math.abs(x.theater - o.theater) === 1)).map(x => x.id);
+      const regs = new Set(W.theaters[o.theater].regions);
+      for (const rid of W.theaters[o.theater].regions) for (const a of W.regions[rid].adj) regs.add(a);
+      const officers = G.offs.filter(x => x.rank === 'gg' && x.side === 1 && Math.abs(x.theater - o.theater) <= 1).map(x => x.id);
       return { regions: Array.from(regs), locs: [], officers };
     }
     if (o.rank === 'gen') {
-      const reg = W.regions[o.region];
-      const regs = [o.region].concat(reg.adj);
+      const regs = [o.region].concat(W.regions[o.region].adj);
       const locs = [];
       for (const rid of regs) for (const lid of W.regions[rid].locs) locs.push(lid);
-      const officers = G.offs.filter(x => x.rank === 'gen' && x.id !== o.id && regs.includes(x.region)).map(x => x.id);
+      const officers = G.offs.filter(x => x.rank === 'gen' && x.side === 1 && regs.includes(x.region)).map(x => x.id);
+      for (const x of G.offs) if (x.rank === 'cap' && x.side === 1 && regs.includes(x.region)) officers.push(x.id);
       return { regions: regs, locs, officers };
     }
-    if (o.rank === 'cap') {
-      const curLoc = W.locs[o.loc];
-      const locs = new Set([o.loc].concat(curLoc.adj));
-      for (const lid of W.regions[o.region].locs) locs.add(lid);
-      const officers = G.offs.filter(x => x.rank === 'cap' && x.id !== o.id && locs.has(x.loc)).map(x => x.id);
-      return { regions: [], locs: Array.from(locs), officers };
+    const regs = [o.region].concat(W.regions[o.region].adj);
+    const locs = [];
+    for (const rid of regs) for (const lid of W.regions[rid].locs) locs.push(lid);
+    const officers = G.offs.filter(x => x.rank === 'cap' && x.side === 1 && regs.includes(x.region)).map(x => x.id);
+    return { regions: regs, locs, officers };
+  };
+
+  // ---------- Orders ----------
+  function setCapTarget(cap, stance, locId, reason) {
+    const loc = W.locs[locId];
+    if (!loc) return;
+    cap.stance = stance;
+    cap.reason = reason || null;
+    if (cap.targetLoc !== locId || !cap.path.length) {
+      if (cap.loc !== locId) cap.path = W.locPath(cap.loc, locId).slice(1);
+      else cap.path = [];
     }
-    return { regions: [], locs: [], officers: [] };
-  };
+    cap.targetLoc = locId;
+    cap.hidden = stance === 'hide' || stance === 'ambush';
+    cap.ambushReady = stance === 'ambush' || (stance === 'hide' && cap.style === 'ambusher');
+    cap.formKey = '';
+  }
 
-  // ---------- Direct Player Orders ----------
-  S.toggleGGAuto = function (ggId) {
-    const gg = S.getOfficer(ggId);
-    if (!gg || gg.rank !== 'gg' || gg.side !== 0) return false;
-    gg.auto = !gg.auto;
-    if (gg.auto && gg.proposal) {
-      S.approveProposal(gg.id);
+  function locScoreFor(gen, lid, stance) {
+    const l = W.locs[lid];
+    let s = 1;
+    if (['crossing', 'pass'].includes(l.type)) s += 2.2;
+    if (l.type === 'hill') s += 1.4;
+    if (l.type === 'woods') s += gen.style === 'ambusher' ? 2.6 : 0.8;
+    if (l.type === 'town') s += 0.8;
+    if (l.type === 'base') s += 1.2;
+    // prefer positions toward the enemy when front
+    const frontY = W.H * 0.5;
+    s += -Math.abs(l.y - frontY) / 1400;
+    if (stance === 'ambush' && (l.type === 'woods' || W.terrainAt(l.x, l.y).inWoods)) s += 1.5;
+    return s;
+  }
+
+  function assignCaptains(gen, stance, regionId, focusLoc, reason) {
+    const caps = (C.kids[gen.id] || []).filter(c => c.rank === 'cap');
+    if (!caps.length) return;
+    const reg = W.regions[regionId];
+    let locs = reg.locs.slice();
+    if (stance === 'attack' || stance === 'advance') {
+      const main = focusLoc >= 0 && locs.includes(focusLoc) ? focusLoc : locs.slice().sort((a, b) => locScoreFor(gen, b, stance) - locScoreFor(gen, a, stance))[0];
+      const sides = locs.filter(l => l !== main);
+      caps.forEach((cap, i) => {
+        let lid = main;
+        if (gen.style === 'flanker' && caps.length >= 3 && i === caps.length - 1 && sides.length) lid = sides[0];
+        else if (gen.style === 'ambusher' && i === caps.length - 1 && sides.length) {
+          const w = sides.find(l => W.locs[l].type === 'woods'); if (w !== undefined && stance === 'advance') lid = w;
+        }
+        else if (i === caps.length - 1 && caps.length >= 4 && sides.length > 1) lid = sides[sides.length - 1]; // one company guards the flank
+        setCapTarget(cap, stance === 'advance' ? 'advance' : 'attack', lid, reason);
+        cap.orderLock = 20;
+      });
+    } else {
+      const sorted = locs.slice().sort((a, b) => locScoreFor(gen, b, stance) - locScoreFor(gen, a, stance));
+      if (focusLoc >= 0 && sorted.includes(focusLoc)) { sorted.splice(sorted.indexOf(focusLoc), 1); sorted.unshift(focusLoc); }
+      caps.forEach((cap, i) => {
+        const lid = sorted[i % sorted.length];
+        let st = stance;
+        if (stance === 'hold' && gen.style === 'ambusher' && W.locs[lid].type === 'woods' && i === caps.length - 1) st = 'ambush';
+        setCapTarget(cap, st, lid, reason);
+        cap.orderLock = 20;
+      });
     }
-    return gg.auto;
-  };
+  }
 
-  S.approveProposal = function (ggId) {
-    const gg = S.getOfficer(ggId);
-    if (!gg || !gg.proposal) return false;
-    const p = gg.proposal;
-    gg.proposal = null;
-    S.orderGrandGeneral(gg.id, 'attack', p.targetReg, p.reason);
-    addEvent(gg.name + ' offensive approved (' + (REASONS[p.reason] ? REASONS[p.reason].label : 'Attack') + ')', 0, W.regions[p.targetReg].cx, W.regions[p.targetReg].cy);
-    return true;
-  };
-
-  S.dismissProposal = function (ggId) {
-    const gg = S.getOfficer(ggId);
-    if (!gg) return;
-    gg.proposal = null;
-  };
-
-  S.orderGrandGeneral = function (ggId, stance, targetRegId, reason) {
-    const gg = S.getOfficer(ggId);
-    if (!gg || gg.rank !== 'gg') return false;
-    const reg = W.regions[targetRegId];
-    if (!reg) return false;
-    gg.stance = stance;
-    gg.targetReg = targetRegId;
-    gg.reason = reason || 'player';
-    gg.proposal = null;
-
-    // Assign front-most General under this GG to execute the order on targetReg
-    const gens = C.children[gg.id] || [];
-    if (!gens.length) return false;
-    gens.sort((a, b) => dist(a.x, a.y, reg.cx, reg.cy) - dist(b.x, b.y, reg.cx, reg.cy));
-    const leadGen = gens[0];
-    S.orderGeneral(leadGen.id, stance, targetRegId, reg.locs[0], gg.reason);
-    // If attacking and second general is strong & in rear, move them up to support the vacated front
-    if (stance === 'attack' && gens.length > 1 && C.offStr[gens[1].id] >= 3) {
-      const supportReg = leadGen.region;
-      if (supportReg !== targetRegId && gens[1].region !== supportReg) {
-        S.orderGeneral(gens[1].id, 'hold', supportReg, W.regions[supportReg].locs[0], 'timed');
-      }
-    }
-    S.fx.push({ type: 'ping', x: reg.cx, y: reg.cy, col: stance === 'attack' ? '#ff6b6b' : '#4ecdc4', t: 0, dur: 0.9 });
+  S.orderCaptain = function (capId, stance, targetLocId, reason) {
+    const cap = S.getOfficer(capId);
+    if (!cap || cap.rank !== 'cap') return false;
+    setCapTarget(cap, stance, targetLocId, reason || 'player');
+    cap.orderLock = 30;
+    const loc = W.locs[targetLocId];
+    S.fx.push({ type: 'ping', x: loc.x, y: loc.y, col: stance === 'attack' ? '#ff6b6b' : '#4ecdc4', t: 0, dur: 0.7 });
     return true;
   };
 
@@ -419,388 +284,591 @@
     if (!gen || gen.rank !== 'gen') return false;
     const reg = W.regions[targetRegId >= 0 ? targetRegId : gen.region];
     if (!reg) return false;
-    gen.stance = stance;
-    gen.targetReg = reg.id;
-    gen.targetLoc = targetLocId >= 0 ? targetLocId : reg.locs[0];
+    gen.stance = stance; gen.targetReg = reg.id;
+    gen.targetLoc = targetLocId >= 0 ? targetLocId : -1;
     gen.reason = reason || 'player';
-    gen.orderLock = 18; // respect order for 18s before AI overrides
-
-    // Move General's region assignment if targeting another region
-    if (reg.id !== gen.region) {
-      gen.region = reg.id;
-    }
-
-    const caps = C.children[gen.id] || [];
-    if (!caps.length) return true;
-
-    // Distribute Captains intelligently across key locations in target region
-    const locs = reg.locs.slice();
-    if (stance === 'attack' || stance === 'advance') {
-      // Concentrate toward targetLoc first, flanker sends 1 captain to side loc
-      const mainLoc = gen.targetLoc;
-      const sideLocs = locs.filter(l => l !== mainLoc);
-      caps.forEach((cap, i) => {
-        const lid = (gen.style === 'flanker' && i === caps.length - 1 && sideLocs.length) ? sideLocs[0] : (i < 2 ? mainLoc : locs[i % locs.length]);
-        S.orderCaptain(cap.id, stance, lid, gen.reason);
-      });
-    } else {
-      // Hold / Hide / Ambush: spread across key locations, prioritizing crossings/hills/woods
-      const sorted = locs.slice().sort((a, b) => {
-        const la = W.locs[a], lb = W.locs[b];
-        const score = l => (l.type === 'crossing' ? 4 : l.type === 'hill' ? 3 : l.type === 'woods' && gen.style === 'ambusher' ? 5 : l.type === 'base' ? 3 : 2);
-        return score(lb) - score(la);
-      });
-      caps.forEach((cap, i) => {
-        const lid = (targetLocId >= 0 && i === 0) ? targetLocId : sorted[i % sorted.length];
-        S.orderCaptain(cap.id, stance, lid, gen.reason);
-      });
-    }
-    const tl = W.locs[gen.targetLoc] || { x: reg.cx, y: reg.cy };
+    gen.orderLock = reason === 'player' || !reason ? 60 : 30;
+    gen.region = reg.id;
+    assignCaptains(gen, stance, reg.id, gen.targetLoc, gen.reason);
+    const tl = gen.targetLoc >= 0 ? W.locs[gen.targetLoc] : { x: reg.cx, y: reg.cy };
     S.fx.push({ type: 'ping', x: tl.x, y: tl.y, col: stance === 'attack' ? '#ff6b6b' : '#4ecdc4', t: 0, dur: 0.8 });
     return true;
   };
 
-  S.orderCaptain = function (capId, stance, targetLocId, reason) {
-    const cap = S.getOfficer(capId);
-    if (!cap || cap.rank !== 'cap') return false;
-    const loc = W.locs[targetLocId];
-    if (!loc) return false;
-    cap.stance = stance;
-    cap.targetLoc = targetLocId;
-    cap.region = loc.region;
-    cap.reason = reason || 'player';
-    cap.orderLock = 14;
-    cap.path = W.locPath(cap.loc, targetLocId).slice(1);
-    cap.hidden = (stance === 'hide' || stance === 'ambush');
-    cap.ambushReady = (stance === 'ambush');
-    cap.peakStr = Math.max(cap.peakStr, C.offStr[cap.id] || 1);
-    S.fx.push({ type: 'ping', x: loc.x, y: loc.y, col: stance === 'attack' ? '#ff6b6b' : '#4ecdc4', t: 0, dur: 0.7 });
+  function enemyFrontRegion(theater, side) { return theater * 4 + (side === 0 ? 1 : 2); }
+  function ownFrontRegion(theater, side) { return theater * 4 + (side === 0 ? 2 : 1); }
+
+  S.orderGrandGeneral = function (ggId, stance, targetRegId, reason) {
+    const gg = S.getOfficer(ggId);
+    if (!gg || gg.rank !== 'gg') return false;
+    const reg = W.regions[targetRegId];
+    if (!reg) return false;
+    gg.stance = stance; gg.targetReg = targetRegId; gg.reason = reason || 'player'; gg.proposal = null;
+    const gens = (C.kids[gg.id] || []).slice();
+    if (!gens.length) return false;
+    gens.sort((a, b) => dist(a.x, a.y, reg.cx, reg.cy) - dist(b.x, b.y, reg.cx, reg.cy));
+    const lead = gens.find(g => g.front) || gens[0];
+    const focus = reg.locs.slice().sort((a, b) => locScoreFor(lead, b, stance) - locScoreFor(lead, a, stance))[0];
+    S.orderGeneral(lead.id, stance, targetRegId, focus, gg.reason);
+    lead.orderLock = 90;
+    if (stance === 'attack') {
+      gg.lastAttack = G.time;
+      G.stats.attacks[gg.side]++;
+      const rc = G.stats.reasons[gg.side]; rc[gg.reason] = (rc[gg.reason] || 0) + 1;
+      // supporting general moves up to the vacated front if it is safe
+      const sup = gens.find(g => g !== lead);
+      if (sup && !sup.front || (sup && sup.region !== ownFrontRegion(gg.theater, gg.side) && lead.region !== ownFrontRegion(gg.theater, gg.side))) {
+        // no-op
+      }
+      if (sup && sup.region !== lead.homeRegion && lead.region !== sup.region && C.regStr[lead.homeRegion][other(gg.side)] < 1) {
+        // keep reserve general home unless its own region is safe and front is empty
+      }
+    }
+    S.fx.push({ type: 'ping', x: reg.cx, y: reg.cy, col: stance === 'attack' ? '#ff6b6b' : '#4ecdc4', t: 0, dur: 0.9 });
     return true;
   };
 
-  // ---------- Reinforcements (Base Reserve or Officer -> Friendly Officer) ----------
+  S.toggleGGAuto = function (ggId) {
+    const gg = S.getOfficer(ggId);
+    if (!gg || gg.rank !== 'gg' || gg.side !== 0) return false;
+    gg.auto = !gg.auto;
+    if (gg.auto && gg.proposal) S.approveProposal(gg.id);
+    return gg.auto;
+  };
+  S.setBlueMode = function (mode) {
+    G.blueMode = mode;
+    for (const o of G.offs) if (o.rank === 'gg' && o.side === 0) o.auto = mode === 'auto';
+  };
+  S.approveProposal = function (ggId) {
+    const gg = S.getOfficer(ggId);
+    if (!gg || !gg.proposal) return false;
+    const p = gg.proposal; gg.proposal = null;
+    S.orderGrandGeneral(gg.id, 'attack', p.targetReg, p.reason);
+    if (p.supportId) commitSupport(S.getOfficer(p.supportId), p.targetReg, p.reason);
+    addEvent(gg.name + ': offensive approved', 0, W.regions[p.targetReg].cx, W.regions[p.targetReg].cy);
+    return true;
+  };
+  S.dismissProposal = function (ggId) { const gg = S.getOfficer(ggId); if (gg) { gg.proposal = null; gg.dismissedUntil = G.time + 60; } };
+
+  // ---------- Reinforcements ----------
+  function destGeneral(target) {
+    if (target.rank === 'gg') {
+      const gens = (C.kids[target.id] || []).slice();
+      if (!gens.length) return null;
+      gens.sort((a, b) => (b.needsHelp ? 1 : 0) - (a.needsHelp ? 1 : 0) || C.offStr[a.id] - C.offStr[b.id]);
+      return gens[0];
+    }
+    if (target.rank === 'cap') return S.getOfficer(target.up);
+    return target;
+  }
+
   S.sendReinforcements = function (fromKind, fromId, toOffId) {
     const target = S.getOfficer(toOffId);
     if (!target) return false;
-
-    // Resolve destination General (if target is GG, pick their most needy/front General; if Cap, use its Gen)
-    let destGen = target;
-    let destCap = null;
-    if (target.rank === 'gg') {
-      const gens = (C.children[target.id] || []).slice();
-      if (!gens.length) return false;
-      gens.sort((a, b) => (b.needsHelp ? 1 : 0) - (a.needsHelp ? 1 : 0) || (C.offStr[a.id] - C.offStr[b.id]));
-      destGen = gens[0];
-    } else if (target.rank === 'cap') {
-      destCap = target;
-      destGen = S.getOfficer(target.up) || target;
-    }
-
-    const destLocId = destCap ? destCap.loc : (destGen.targetLoc >= 0 ? destGen.targetLoc : W.regions[destGen.region].locs[0]);
-    let squads = [];
-    let startLocId = -1;
-    let fromName = '';
-
+    const destGen = destGeneral(target);
+    if (!destGen) return false;
+    const destCap = target.rank === 'cap' ? target : null;
+    const destLocId = destCap ? destCap.targetLoc : (destGen.targetLoc >= 0 ? destGen.targetLoc : W.regions[destGen.region].locs[0]);
+    let squads = [], startLocId = -1, fromName = '';
     if (fromKind === 'base') {
       const loc = W.locs[fromId];
       if (!loc || loc.owner !== target.side) return false;
       const pool = G.reserves[fromId] || [];
       if (!pool.length) return false;
-      const take = Math.min(4, pool.length);
-      squads = pool.splice(0, take).map(s => ({ type: s.type }));
-      startLocId = fromId;
-      fromName = loc.name;
+      squads = pool.splice(0, Math.min(6, pool.length)).map(s => ({ type: s.type }));
+      startLocId = fromId; fromName = loc.name;
     } else if (fromKind === 'officer') {
       const src = S.getOfficer(fromId);
       if (!src || src.side !== target.side || src.id === target.id) return false;
-      const caps = S.getCaptainsUnder(src.id);
-      // Take up to 3 spare squads from the healthiest captain under src (leaving at least 2)
-      caps.sort((a, b) => (C.squadsByCap[b.id].length) - (C.squadsByCap[a.id].length));
+      const caps = S.getCaptainsUnder(src.id).slice().sort((a, b) => C.squads[b.id].length - C.squads[a.id].length);
       for (const cap of caps) {
-        const list = C.squadsByCap[cap.id];
-        while (list.length > 2 && squads.length < 3) {
+        const list = C.squads[cap.id];
+        while (list.length > 3 && squads.length < 4) {
           const u = list.pop();
-          const idx = G.units.indexOf(u);
-          if (idx >= 0) G.units.splice(idx, 1);
+          const idx = G.units.indexOf(u); if (idx >= 0) G.units.splice(idx, 1);
           squads.push({ type: u.type, hp: u.hp });
           if (startLocId < 0) startLocId = cap.loc;
         }
-        if (squads.length >= 3) break;
+        if (squads.length >= 4) break;
       }
       if (!squads.length) return false;
       fromName = src.name;
     }
-
     if (!squads.length || startLocId < 0) return false;
     const path = W.locPath(startLocId, destLocId);
-    const startLoc = W.locs[startLocId];
-    const convoy = {
-      id: nid(),
-      side: target.side,
-      fromLocId: startLocId,
-      fromName,
-      toOffId: destGen.id,
-      toCapId: destCap ? destCap.id : 0,
-      toName: target.name,
-      squads,
-      path,
-      pathIdx: 1,
-      x: startLoc.x,
-      y: startLoc.y,
-      speed: 78
-    };
-    G.convoys.push(convoy);
+    const st = W.locs[startLocId];
+    G.convoys.push({ id: nid(), side: target.side, fromLocId: startLocId, fromName, toOffId: destGen.id, toCapId: destCap ? destCap.id : 0, toName: target.name, squads, path, pathIdx: Math.min(1, path.length - 1), x: st.x, y: st.y, speed: 95 });
+    if (path.length <= 1) G.convoys[G.convoys.length - 1].pathIdx = 1;
     destGen.helpComing = (destGen.helpComing || 0) + squads.length;
     destGen.needsHelp = false;
-    const gg = S.getOfficer(destGen.up);
-    if (gg) gg.helpComing = (gg.helpComing || 0) + squads.length;
-
-    addEvent('🚚 ' + squads.length + ' squads sent: ' + fromName + ' → ' + target.name, target.side, startLoc.x, startLoc.y);
-    S.fx.push({ type: 'ping', x: destGen.x, y: destGen.y, col: '#7dffb0', t: 0, dur: 0.9 });
+    G.stats.reinf[target.side]++;
+    addEvent(squads.length + ' squads sent: ' + fromName + ' → ' + target.name, target.side, st.x, st.y);
     return true;
   };
 
-  // ---------- Minimal Economy: Recruit & Fortify ----------
   S.recruit = function (baseLocId, unitType) {
-    const loc = W.locs[baseLocId];
-    const def = U[unitType];
-    if (!loc || loc.type !== 'base' || loc.owner !== 0 || !def) return false;
-    if (G.supply[0] < def.cost) return false;
-    G.supply[0] -= def.cost;
-    if (!G.reserves[baseLocId]) G.reserves[baseLocId] = [];
-    G.reserves[baseLocId].push({ type: unitType });
-    S.fx.push({ type: 'ping', x: loc.x, y: loc.y, col: '#7dffb0', t: 0, dur: 0.6 });
+    const loc = W.locs[baseLocId], d = U[unitType];
+    if (!loc || loc.type !== 'base' || loc.owner !== 0 || !d) return false;
+    if (G.supply[0] < d.cost) return false;
+    G.supply[0] -= d.cost;
+    (G.reserves[baseLocId] = G.reserves[baseLocId] || []).push({ type: unitType });
     return true;
   };
-
   S.fortify = function (locId) {
     const loc = W.locs[locId];
-    if (!loc || loc.owner !== 0 || loc.fort >= 2) return false;
-    if (G.supply[0] < 60) return false;
-    G.supply[0] -= 60;
-    loc.fort++;
-    G.locsState[locId].fort = loc.fort;
-    S.fx.push({ type: 'ping', x: loc.x, y: loc.y, col: '#ffd166', t: 0, dur: 0.7 });
+    if (!loc || loc.owner !== 0 || loc.fort >= 2 || G.supply[0] < 60) return false;
+    G.supply[0] -= 60; loc.fort++; G.locsState[locId].fort = loc.fort;
     return true;
   };
 
-  // ---------- Competent Officer AI ----------
-  function incomingConvoyETA(offId, side) {
-    let best = 999;
-    for (const cv of G.convoys) {
-      if (cv.side === side && cv.toOffId === offId) {
-        let rem = 0, px = cv.x, py = cv.y;
-        for (let i = cv.pathIdx; i < cv.path.length; i++) {
-          const l = W.locs[cv.path[i]];
-          rem += dist(px, py, l.x, l.y);
-          px = l.x; py = l.y;
-        }
-        best = Math.min(best, rem / cv.speed);
-      }
+  // ---------- Formations: captains place squads by order & style ----------
+  function nearestEnemy(cap, maxD) {
+    let best = null, bd = maxD;
+    for (const o of G.offs) {
+      if (o.rank !== 'cap' || o.side === cap.side) continue;
+      const d = dist(cap.x, cap.y, o.x, o.y);
+      if (d < bd) { bd = d; best = o; }
     }
     return best;
   }
 
-  function evaluateAttackReason(gen, targetRegId) {
-    const side = gen.side, foe = other(side);
-    const myStr = C.offStr[gen.id] || 0;
-    const foeStr = C.regStr[targetRegId][foe] || 0;
-    const st = STYLES[gen.style] || STYLES.defender;
-
-    // 1. Clear advantage
-    if (myStr >= Math.max(2.2, foeStr * st.atkRatio)) return 'edge';
-    // 6. Seize key ground (unguarded or tiny garrison)
-    if (myStr >= 2.0 && foeStr < 1.1) return 'seize';
-    // Don't even consider exceptions if severely outnumbered (< 0.78x)
-    if (myStr < foeStr * 0.78 || myStr < 1.8) return null;
-
-    // 2. Timed with arriving reinforcements (friendly convoy within 22s)
-    if (incomingConvoyETA(gen.id, side) < 22) return 'timed';
-
-    // 5. Strike before enemy reinforcements arrive
-    const foeGens = C.gensByReg[targetRegId].filter(g => g.side === foe);
-    for (const fg of foeGens) {
-      if (incomingConvoyETA(fg.id, foe) < 35) return 'preempt';
+  function computeFormation(cap) {
+    const squads = C.squads[cap.id] || [];
+    const n = squads.length;
+    if (!n) return;
+    // facing: toward target if moving, else toward nearest enemy, else toward enemy half
+    let fx = 0, fy = cap.side === 0 ? -1 : 1;
+    const moving = cap.path.length > 0;
+    if (moving) {
+      const t = W.locs[cap.path[0]]; fx = t.x - cap.x; fy = t.y - cap.y;
+    } else {
+      const e = nearestEnemy(cap, 1400);
+      if (e) { fx = e.x - cap.x; fy = e.y - cap.y; }
+      else if (cap.targetLoc !== cap.loc) { const t = W.locs[cap.targetLoc]; fx = t.x - cap.x; fy = t.y - cap.y; }
     }
+    const fl = Math.hypot(fx, fy) || 1; fx /= fl; fy /= fl;
+    const want = Math.atan2(fy, fx);
+    let df = want - cap.face; while (df > Math.PI) df -= Math.PI * 2; while (df < -Math.PI) df += Math.PI * 2;
+    cap.face += df * 0.25;
+    fx = Math.cos(cap.face); fy = Math.sin(cap.face);
+    const rx = -fy, ry = fx; // right vector
 
-    // 4. Catch enemy off guard (enemy general moving or retreating)
-    if (foeGens.some(fg => fg.stance === 'advance' || fg.stance === 'retreat')) return 'offguard';
+    const st = cap.stance, style = cap.style;
+    const inf = squads.filter(u => u.type === 'inf'), veh = squads.filter(u => u.type === 'veh'), art = squads.filter(u => u.type === 'arty');
+    const put = (u, lat, fwd) => { u.ox = rx * lat + fx * fwd; u.oy = ry * lat + fy * fwd; };
+    const line = (arr, fwd, spacing) => { const m = arr.length; arr.forEach((u, i) => put(u, (i - (m - 1) / 2) * spacing, fwd)); };
 
-    // 3. Pinning enemy (an adjacent friendly general is attacking right now)
-    const adjFriendAttacking = W.regions[gen.region].adj.some(rid =>
-      C.gensByReg[rid].some(g => g.side === side && g.stance === 'attack')
-    );
-    if (adjFriendAttacking && myStr >= foeStr * 0.85) return 'pin';
+    if (moving && st !== 'attack') {
+      // column on the road
+      squads.forEach((u, i) => put(u, ((i % 2) - 0.5) * 34, -Math.floor(i / 2) * 40 + 40));
+    } else if (st === 'ambush' || st === 'hide') {
+      // tucked into cover: compact, staggered, artillery hidden behind
+      const all = inf.concat(veh);
+      all.forEach((u, i) => { const a = i * 2.4; put(u, Math.cos(a) * (30 + i * 7), Math.sin(a) * (22 + i * 5) - 10); });
+      line(art, -70, 50);
+    } else if (st === 'attack' || (st === 'advance' && moving)) {
+      if (style === 'flanker') {
+        // arc swinging to one flank: infantry pin in front, tanks & some infantry on the arc
+        line(inf.slice(0, Math.ceil(inf.length / 2)), 40, 46);
+        const wing = inf.slice(Math.ceil(inf.length / 2)).concat(veh);
+        const side = cap.slot % 2 === 0 ? 1 : -1;
+        wing.forEach((u, i) => { const a = (i + 1) / (wing.length + 1) * 1.3; put(u, side * (90 + Math.sin(a) * 150), 30 + (1 - Math.cos(a)) * 60 + i * 8); });
+        line(art, -110, 56);
+      } else if (style === 'spearhead') {
+        // wedge: tanks at the tip
+        veh.forEach((u, i) => put(u, (i - (veh.length - 1) / 2) * 50, 80 - Math.abs(i - (veh.length - 1) / 2) * 20));
+        inf.forEach((u, i) => { const side = i % 2 ? 1 : -1; const k = Math.floor(i / 2) + 1; put(u, side * k * 48, 40 - k * 34); });
+        line(art, -130, 56);
+      } else if (style === 'ambusher') {
+        // loose skirmish line, tanks on edges
+        inf.forEach((u, i) => put(u, (i - (inf.length - 1) / 2) * 62, 30 + (i % 2) * 26));
+        veh.forEach((u, i) => put(u, (i % 2 ? 1 : -1) * (inf.length * 32 + 30), -10));
+        line(art, -120, 56);
+      } else {
+        // defender: disciplined line, tanks in support just behind
+        line(inf, 40, 46); line(veh, -20, 60); line(art, -120, 56);
+      }
+    } else if (st === 'retreat') {
+      squads.forEach((u, i) => put(u, ((i % 3) - 1) * 36, -Math.floor(i / 3) * 36));
+    } else {
+      // hold: defensive line facing the enemy, tanks behind the infantry, artillery further back
+      line(inf, 30, 44);
+      line(veh, -40, 62);
+      line(art, -125, 56);
+      if (style === 'defender') { /* tighter */ inf.forEach(u => { u.ox *= 0.9; u.oy *= 0.9; }); }
+    }
+    cap.formKey = st + style + (moving ? 'm' : 's');
+  }
 
-    // 3b. Feint (flanker/ambusher with decent strength when theater has another push)
-    if ((gen.style === 'flanker' || gen.style === 'ambusher') && adjFriendAttacking && myStr >= foeStr * 0.82) return 'feint';
+  function layoutAll(snap) {
+    for (const o of G.offs) if (o.rank === 'cap') {
+      computeFormation(o);
+      if (snap) for (const u of C.squads[o.id]) { u.x = o.x + u.ox; u.y = o.y + u.oy; }
+    }
+  }
 
+  // ---------- Movement ----------
+  function isVisible(x, y, vr) {
+    if (!vr) return true;
+    return x >= vr.x0 - 600 && x <= vr.x1 + 600 && y >= vr.y0 - 600 && y <= vr.y1 + 600;
+  }
+
+  function stepCapMove(cap, dt, visible) {
+    const squads = C.squads[cap.id] || [];
+    if (!squads.length) return;
+    if (cap.path.length) {
+      const nx = W.locs[cap.path[0]];
+      const dx = nx.x - cap.x, dy = nx.y - cap.y, d = Math.hypot(dx, dy);
+      let sp = 46; for (const u of squads) if (U[u.type].speed < sp) sp = U[u.type].speed;
+      sp *= 1.3;
+      if (cap.inCombat && cap.stance !== 'retreat') sp *= 0.35;
+      if (d <= sp * dt + 12) { cap.x = nx.x; cap.y = nx.y; cap.loc = cap.path.shift(); cap.region = W.locs[cap.loc].region; }
+      else { cap.x += dx / d * sp * dt; cap.y += dy / d * sp * dt; }
+    } else {
+      // spread companies sharing a location so they don't stack
+      const mates = C.locCaps[cap.loc].filter(c => c.side === cap.side && !c.path.length);
+      if (mates.length > 1) {
+        const idx = mates.indexOf(cap);
+        const l = W.locs[cap.loc];
+        const a = (idx / mates.length) * Math.PI * 2 + cap.side * 0.7;
+        const tx = l.x + Math.cos(a) * 150, ty = l.y + Math.sin(a) * 150;
+        cap.x += (tx - cap.x) * Math.min(1, dt * 0.6);
+        cap.y += (ty - cap.y) * Math.min(1, dt * 0.6);
+      }
+    }
+    computeFormation(cap);
+    if (visible) {
+      for (const u of squads) {
+        const tx = cap.x + u.ox, ty = cap.y + u.oy;
+        const dx = tx - u.x, dy = ty - u.y, d = Math.hypot(dx, dy);
+        if (d > 3) { const sp = U[u.type].speed * 1.5; const s = Math.min(d, sp * dt); u.x += dx / d * s; u.y += dy / d * s; }
+      }
+    } else {
+      for (const u of squads) { u.x = cap.x + u.ox; u.y = cap.y + u.oy; }
+    }
+  }
+
+  // ---------- Combat ----------
+  function defenseMult(cap) {
+    const loc = W.locs[cap.loc];
+    let m = 1;
+    const defending = cap.stance !== 'attack' && cap.stance !== 'advance' && !cap.path.length;
+    if (defending) { m *= LOC_TYPES[loc.type].def; m *= 1 + loc.fort * 0.14; }
+    const t = W.terrainAt(cap.x, cap.y);
+    if (t.inWoods) m *= 1.15;
+    if (t.onHill) m *= 1.12;
+    m *= STYLES[cap.style].defBonus;
+    return m;
+  }
+  function attackMult(cap) {
+    let m = STYLES[cap.style].atkBonus;
+    if (cap.ambushReady) m *= 1.45 * STYLES[cap.style].ambushBonus;
+    return m;
+  }
+  const DMG = 0.42; // slow fights
+
+  function stepCombat(dt, vr) {
+    // spatial buckets of captains
+    const caps = G.offs.filter(o => o.rank === 'cap' && C.squads[o.id].length);
+    for (const c of caps) c.inCombat = false;
+    for (const cap of caps) {
+      const vis = isVisible(cap.x, cap.y, vr);
+      const foes = [];
+      for (const oc of caps) {
+        if (oc.side === cap.side) continue;
+        if (dist(cap.x, cap.y, oc.x, oc.y) < 520) foes.push(oc);
+      }
+      if (!foes.length) continue;
+      if (cap.hidden) {
+        if (!foes.some(f => dist(cap.x, cap.y, f.x, f.y) < 260)) continue;
+        cap.hidden = false;
+      }
+      cap.inCombat = true;
+      const am = attackMult(cap);
+      let fired = false;
+      for (const u of C.squads[cap.id]) {
+        u.cd -= dt;
+        if (u.cd > 0) continue;
+        const d = U[u.type];
+        let best = null, bestCap = null, bd = d.range + 80;
+        for (const fc of foes) {
+          if (fc.hidden) continue;
+          for (const eu of C.squads[fc.id]) {
+            const dd = dist(u.x, u.y, eu.x, eu.y);
+            if (dd < bd) { bd = dd; best = eu; bestCap = fc; }
+          }
+        }
+        if (!best) { u.cd = 0.3; continue; }
+        best.hp -= d.dps * DMG * am / defenseMult(bestCap);
+        u.cd = 0.9 + Math.random() * 0.3;
+        fired = true;
+        if (vis && S.fx.length < 160) S.fx.push({ type: u.type === 'arty' ? 'shell' : 'tracer', x1: u.x, y1: u.y, x2: best.x, y2: best.y, side: u.side, t: 0, dur: u.type === 'arty' ? 0.45 : 0.22 });
+        if (best.hp <= 0 && !best.counted) { best.counted = true; G.losses[best.side]++; if (vis) S.fx.push({ type: 'boom', x: best.x, y: best.y, side: best.side, t: 0, dur: 0.45 }); }
+      }
+      if (fired && cap.ambushReady) cap.ambushReady = false;
+    }
+  }
+
+  // ---------- Captures ----------
+  function stepCaptures(dt) {
+    for (let i = 0; i < W.locs.length; i++) {
+      const loc = W.locs[i];
+      const b = C.locStr[i][0], rr = C.locStr[i][1];
+      if (b > 0.2 && rr < 0.2 && loc.cap < 100) {
+        loc.cap = clamp(loc.cap + dt * (4 + b), -100, 100);
+        if (loc.cap >= 100 && loc.owner !== 0) { loc.owner = 0; G.stats.captures[0]++; addEvent('Captured ' + loc.name, 0, loc.x, loc.y); }
+      } else if (rr > 0.2 && b < 0.2 && loc.cap > -100) {
+        loc.cap = clamp(loc.cap - dt * (4 + rr), -100, 100);
+        if (loc.cap <= -100 && loc.owner !== 1) { loc.owner = 1; G.stats.captures[1]++; addEvent('Red captured ' + loc.name, 1, loc.x, loc.y); }
+      }
+      G.locsState[i].owner = loc.owner; G.locsState[i].cap = loc.cap; G.locsState[i].fort = loc.fort;
+    }
+    let cnt = [0, 0];
+    for (const reg of W.regions) {
+      let b = 0;
+      for (const lid of reg.locs) if (W.locs[lid].owner === 0) b++;
+      if (b >= 3) reg.owner = 0; else if (b <= 1) reg.owner = 1;
+      cnt[reg.owner]++;
+    }
+    // win: hold 13+ regions, or all 4 enemy rear bases
+    const rearBases = s => W.locs.filter(l => l.type === 'base' && W.regions[l.region].row === (s === 0 ? 3 : 0));
+    if (cnt[0] >= 12 || rearBases(1).every(l => l.owner === 0)) G.winner = 0;
+    else if (cnt[1] >= 12 || rearBases(0).every(l => l.owner === 1)) G.winner = 1;
+    if (G.winner < 0 && G.time > 3600) G.winner = cnt[0] > cnt[1] ? 0 : cnt[1] > cnt[0] ? 1 : 2; // time limit: most regions
+  }
+
+  // ---------- Officer AI ----------
+  function convoyETA(genId, side) {
+    let best = 999;
+    for (const cv of G.convoys) {
+      if (cv.side !== side || cv.toOffId !== genId) continue;
+      let rem = 0, px = cv.x, py = cv.y;
+      for (let i = cv.pathIdx; i < cv.path.length; i++) { const l = W.locs[cv.path[i]]; rem += dist(px, py, l.x, l.y); px = l.x; py = l.y; }
+      best = Math.min(best, rem / cv.speed);
+    }
+    return best;
+  }
+
+  // strength a side can bring to a region: generals in it + adjacent generals in same theater
+  function forceNear(rid, side) {
+    let s = 0;
+    for (const g of G.offs) {
+      if (g.rank !== 'gen' || g.side !== side) continue;
+      if (g.region === rid) s += C.offStr[g.id];
+      else if (W.regions[rid].adj.includes(g.region) && W.regions[g.region].theater === W.regions[rid].theater) s += C.offStr[g.id] * 0.5;
+    }
+    return s;
+  }
+
+  function attackReason(gen, targetReg) {
+    const side = gen.side, foe = other(side);
+    const my = C.offStr[gen.id] || 0;
+    const enemy = forceNear(targetReg, foe);
+    const st = STYLES[gen.style];
+    if (my < 3) return null;
+    if (my >= Math.max(4, enemy * st.atkRatio)) return enemy < 1.5 ? 'seize' : 'edge';
+    if (my >= 3 && enemy < 1.5) return 'seize';
+    if (my < enemy * 0.85) return null; // never attack clearly outnumbered
+    if (convoyETA(gen.id, side) < 30 && my >= enemy * 0.85) return 'timed';
+    const foeGens = G.offs.filter(g => g.rank === 'gen' && g.side === foe && g.region === targetReg);
+    if (foeGens.some(fg => convoyETA(fg.id, foe) < 40) && my >= enemy * 0.9) return 'preempt';
+    const foeBasePool = W.locs.some(l => l.type === 'base' && l.owner === foe && l.theater === gen.theater && (G.reserves[l.id] || []).length >= 4);
+    if (foeBasePool && foeGens.some(fg => fg.needsHelp) && my >= enemy * 0.95) return 'preempt';
+    if (foeGens.some(fg => fg.stance === 'retreat' || (fg.stance === 'advance' && fg.pathMoving)) && my >= enemy * 0.88) return 'offguard';
+    const friendAttacking = G.offs.some(g => g.rank === 'gen' && g.side === side && g.id !== gen.id && g.stance === 'attack' && Math.abs(g.theater - gen.theater) === 1);
+    if (friendAttacking && my >= enemy * 0.9) return (gen.style === 'flanker' || gen.style === 'ambusher') ? 'feint' : 'pin';
+    return null;
+  }
+  S.attackReason = attackReason;
+
+  // Rear general joins a planned offensive when the front general alone has no edge.
+  function supportFor(gg, gen) {
+    return (C.kids[gg.id] || []).find(g => g !== gen && !g.front && g.stance !== 'retreat' && g.stance !== 'attack' && C.offStr[g.id] >= 4);
+  }
+  function planReason(gg, gen, tr) {
+    const r0 = attackReason(gen, tr);
+    if (r0) return { reason: r0, support: null };
+    const sup = supportFor(gg, gen);
+    if (!sup || !gen.front) return null;
+    const side = gen.side, foe = other(side);
+    const my = C.offStr[gen.id] + C.offStr[sup.id] * 0.9;
+    const enemy = C.regStr[tr][foe] + 0.25 * Math.max(0, forceNear(tr, foe) - C.regStr[tr][foe]);
+    if (my >= Math.max(4, enemy * Math.max(1.2, STYLES[gen.style].atkRatio - 0.08))) return { reason: 'edge', support: sup };
+    if (my >= enemy * 0.9 && convoyETA(gen.id, side) < 30) return { reason: 'timed', support: sup };
     return null;
   }
 
-  function stepOfficerAI() {
-    const calm = G.time < G.calmUntil;
+  function commitSupport(sup, targetReg, reason) {
+    if (!sup) return;
+    S.orderGeneral(sup.id, 'attack', targetReg, -1, reason);
+    sup.orderLock = 90;
+    sup.supporting = true;
+  }
 
-    // 1. Grand Generals (4 per side)
+  function launchAttack(gg, gen, targetReg, reason, support) {
+    if (gg.side === 0 && !gg.auto) {
+      if (G.time < (gg.dismissedUntil || 0)) return;
+      if (!gg.proposal || gg.proposal.targetReg !== targetReg) {
+        gg.proposal = { targetReg, fromReg: gen.region, genId: gen.id, reason, supportId: support ? support.id : 0, createdAt: G.time };
+        G.stats.proposals++;
+      }
+      return;
+    }
+    if (gg.side === 1 && !gg.prepAttack) {
+      gg.prepAttack = { targetReg, reason, genId: gen.id, supportId: support ? support.id : 0, launchAt: G.time + 25 };
+      const tr = W.regions[targetReg];
+      G.warnings.push({ id: nid(), theater: gg.theater, regId: targetReg, text: '⚠️ Red massing at ' + tr.name, x: tr.cx, y: tr.cy, until: G.time + 25 });
+      addEvent('Red massing for attack on ' + tr.name, 1, tr.cx, tr.cy);
+      return;
+    }
+    if (gg.side === 1) return;
+    S.orderGrandGeneral(gg.id, 'attack', targetReg, reason);
+    if (support) commitSupport(support, targetReg, reason);
+  }
+
+  function stepAI() {
+    const calm = G.time < G.calmUntil;
     for (const gg of G.offs) {
       if (gg.rank !== 'gg') continue;
       const side = gg.side, foe = other(side);
-      const gens = C.children[gg.id] || [];
-      if (!gens.length) continue;
-
-      // Handle Red's 15-second pre-attack warning countdown
+      const gens = C.kids[gg.id] || [];
       if (gg.prepAttack) {
         if (G.time >= gg.prepAttack.launchAt) {
-          const pa = gg.prepAttack;
-          gg.prepAttack = null;
-          S.orderGrandGeneral(gg.id, 'attack', pa.targetReg, pa.reason);
+          const pa = gg.prepAttack; gg.prepAttack = null;
+          const gen = S.getOfficer(pa.genId);
+          // re-check: don't launch if situation turned bad
+          if (gen && (attackReason(gen, pa.targetReg) || (pa.supportId && planReason(gg, gen, pa.targetReg)))) {
+            S.orderGrandGeneral(gg.id, 'attack', pa.targetReg, pa.reason);
+            if (pa.supportId) commitSupport(S.getOfficer(pa.supportId), pa.targetReg, pa.reason);
+          }
         }
         continue;
       }
-
-      if (calm) {
-        gg.stance = 'hold';
-        continue;
-      }
-
-      // Check if any front general in this theater has a valid competent attack opportunity
-      let bestOpp = null;
+      if (calm) continue;
+      if (G.time - gg.lastAttack < 45) continue;
+      let best = null;
       for (const gen of gens) {
-        if (gen.orderLock > 0 || gen.stance === 'retreat') continue;
-        const reg = W.regions[gen.region];
-        for (const adjId of reg.adj) {
-          const adjReg = W.regions[adjId];
-          if (adjReg.theater !== gg.theater) continue;
-          if (adjReg.owner === side && C.regStr[adjId][foe] < 0.5) continue;
-          const reason = evaluateAttackReason(gen, adjId);
-          if (reason) {
-            bestOpp = { gen, targetReg: adjId, reason };
-            break;
-          }
+        if (gen.stance === 'retreat' || gen.stance === 'attack') continue;
+        if (gen.orderLock > 0 && gen.reason === 'player') continue;
+        const cands = [enemyFrontRegion(gg.theater, side)].concat(W.regions[gen.region].adj.filter(r => W.regions[r].theater === gg.theater));
+        for (const tr of cands) {
+          if (tr === gen.region) continue;
+          // only attack ground the enemy holds or contests
+          const enemyThere = C.regStr[tr][foe] > 0.5 || W.regions[tr].locs.some(l => l.owner === foe);
+          if (!enemyThere) continue;
+          if (!gen.front && C.regStr[gen.region][foe] > 0.5) continue;
+          const pr = planReason(gg, gen, tr);
+          if (pr) { best = { gen, targetReg: tr, reason: pr.reason, support: pr.support }; break; }
         }
-        if (bestOpp) break;
+        if (best) break;
       }
-
-      if (bestOpp) {
-        if (side === 0 && !gg.auto) {
-          // Manual mode: PROPOSE offensive to player instead of launching without permission
-          if (!gg.proposal || gg.proposal.targetReg !== bestOpp.targetReg) {
-            gg.proposal = {
-              targetReg: bestOpp.targetReg,
-              fromReg: bestOpp.gen.region,
-              genId: bestOpp.gen.id,
-              reason: bestOpp.reason,
-              createdAt: G.time
-            };
-          }
-        } else if (side === 1) {
-          // Red GG gives 15s warning before big theater attack
-          const alreadyAttacking = gens.some(g => g.stance === 'attack');
-          if (!alreadyAttacking) {
-            gg.prepAttack = { targetReg: bestOpp.targetReg, reason: bestOpp.reason, launchAt: G.time + 15 };
-            const tr = W.regions[bestOpp.targetReg];
-            G.warnings.push({
-              id: nid(),
-              theater: gg.theater,
-              regId: bestOpp.targetReg,
-              text: '⚠️ Red massing at ' + W.theaters[gg.theater].name + ' (' + tr.name + ')',
-              x: tr.cx, y: tr.cy,
-              until: G.time + 15
-            });
-            addEvent('⚠️ Red massing for attack on ' + tr.name + '!', 1, tr.cx, tr.cy);
-          }
-        } else if (side === 0 && gg.auto) {
-          S.orderGrandGeneral(gg.id, 'attack', bestOpp.targetReg, bestOpp.reason);
-        }
-      } else {
-        // Expire stale proposals if conditions no longer hold
-        if (gg.proposal && G.time - gg.proposal.createdAt > 40) gg.proposal = null;
-      }
-
-      // Red AI auto-recruits and sends reserves to needy Generals
-      if (side === 1) {
-        const rearBase = W.locs.find(l => l.theater === gg.theater && l.type === 'base' && l.owner === 1);
-        if (rearBase) {
-          if (G.supply[1] >= 50) {
-            const pick = Math.random() < 0.45 ? 'inf' : (Math.random() < 0.7 ? 'veh' : 'arty');
-            if (G.supply[1] >= U[pick].cost) {
-              G.supply[1] -= U[pick].cost;
-              if (!G.reserves[rearBase.id]) G.reserves[rearBase.id] = [];
-              G.reserves[rearBase.id].push({ type: pick });
-            }
-          }
-          const pool = G.reserves[rearBase.id] || [];
-          const needy = gens.find(g => g.needsHelp && g.helpComing === 0);
-          if (pool.length >= 3 && needy) {
-            S.sendReinforcements('base', rearBase.id, needy.id);
-          }
-        }
-      }
+      if (best) launchAttack(gg, best.gen, best.targetReg, best.reason, best.support);
+      else if (gg.proposal && G.time - gg.proposal.createdAt > 50) gg.proposal = null;
+      // proposal no longer valid?
+      if (gg.proposal) { const g = S.getOfficer(gg.proposal.genId); if (!g || !(attackReason(g, gg.proposal.targetReg) || (gg.proposal.supportId && planReason(gg, g, gg.proposal.targetReg)))) gg.proposal = null; }
     }
 
-    // 2. Generals: check reinforcement needs & early withdrawal
+    // Generals: help requests, attack outcomes, early withdrawal
     for (const gen of G.offs) {
       if (gen.rank !== 'gen') continue;
       const side = gen.side, foe = other(side);
-      const myStr = C.offStr[gen.id] || 0;
-      const maxStr = Math.max(1, C.offMaxStr[gen.id] || 1);
-      const regFoe = C.regStr[gen.region][foe] || 0;
-      let adjFoe = 0;
-      for (const rid of W.regions[gen.region].adj) {
-        if (W.regions[rid].theater === gen.theater) adjFoe = Math.max(adjFoe, C.regStr[rid][foe] || 0);
-      }
-      const threat = Math.max(regFoe, adjFoe * 0.85);
+      const my = C.offStr[gen.id] || 0;
+      gen.peakStr = Math.max(gen.peakStr * 0.999, my);
+      let threat = forceNear(gen.region, foe);
+      gen.needsHelp = gen.helpComing <= 0 && (my < threat * 0.95 || my < gen.peakStr * 0.55);
+      const enemyHere = C.regStr[gen.region][foe];
 
-      // Request reinforcements if facing equal/stronger foe or depleted, unless help is already coming
-      gen.needsHelp = (gen.helpComing <= 0) && (myStr < threat * 1.15 || myStr < 3.0);
-
-      // Early withdrawal if actively losing a fight in this region
-      if (regFoe > 0.5 && myStr < regFoe * 0.70 && myStr < maxStr * 0.65 && gen.stance !== 'retreat') {
-        const safeAdj = W.regions[gen.region].adj.find(rid => W.regions[rid].theater === gen.theater && W.regions[rid].owner === side && C.regStr[rid][foe] < 0.5);
-        if (safeAdj >= 0) {
-          gen.stance = 'retreat';
-          gen.reason = null;
-          gen.region = safeAdj;
-          gen.targetReg = safeAdj;
-          const safeLoc = W.regions[safeAdj].locs[0];
-          for (const cap of (C.children[gen.id] || [])) {
-            S.orderCaptain(cap.id, 'retreat', safeLoc, null);
+      if (gen.stance === 'attack') {
+        // success: target region mostly ours and no enemy -> press on into the enemy rear if still strong, else hold
+        const reg = W.regions[gen.region];
+        const owned = reg.locs.filter(l => l.owner === side).length;
+        if (gen.attackSince === undefined || gen.attackKey !== gen.targetReg) { gen.attackSince = G.time; gen.attackKey = gen.targetReg; }
+        const rear = gen.theater * 4 + (side === 0 ? 0 : 3);
+        if (gen.region === gen.targetReg && gen.region !== rear && enemyHere < 0.5 && owned >= 3 && my >= gen.peakStr * 0.7 && G.time > (gen.pressAt || 0)) {
+          const enemyRearStr = C.regStr[rear][foe];
+          if (my >= Math.max(4, enemyRearStr * 1.15)) {
+            gen.targetReg = rear; gen.region = rear; gen.pressAt = G.time + 30;
+            gen.targetLoc = W.regions[rear].locs.find(l => W.locs[l].type === 'base') ?? W.regions[rear].locs[0];
+            assignCaptains(gen, 'attack', rear, gen.targetLoc, gen.reason || 'edge');
+            addEvent(gen.name + ' presses on into ' + W.regions[rear].name, side, gen.x, gen.y);
+            continue;
           }
-          addEvent('🔙 ' + gen.name + ' withdrew to ' + W.regions[safeAdj].name + ' (needs help)', side, gen.x, gen.y);
         }
+        // stalled attack: no progress for a long time -> stop and hold
+        if (G.time - gen.attackSince > 240) {
+          gen.stance = 'hold'; gen.reason = null; gen.attackSince = undefined;
+          gen.targetReg = gen.region;
+          assignCaptains(gen, 'hold', gen.region, -1, null);
+          continue;
+        }
+        if (gen.region === gen.targetReg && enemyHere < 0.5 && owned >= 3) {
+          gen.stance = 'hold'; gen.reason = null;
+          assignCaptains(gen, 'hold', gen.region, -1, null);
+          const gg = C.off[gen.up]; if (gg) { gg.stance = 'hold'; }
+          addEvent(gen.name + ' took ' + reg.name + ' and holds it', side, gen.x, gen.y);
+        }
+        // failing attack: withdraw early
+        if (enemyHere > 0.5 && (my < enemyHere * 0.72 || my < gen.peakStr * 0.6)) withdraw(gen, 'attack failed');
+      } else if (gen.stance !== 'retreat') {
+        if (enemyHere > 0.5 && my < enemyHere * 0.62 && my < gen.peakStr * 0.7) withdraw(gen, 'outnumbered');
+      } else if (gen.stance === 'retreat') {
+        const arrived = (C.kids[gen.id] || []).every(c => !c.path.length);
+        if (arrived && G.time > gen.retreatUntil) { gen.stance = 'hold'; gen.peakStr = my; assignCaptains(gen, 'hold', gen.region, -1, null); }
       }
+      // front generals that lost their region fall back: handled by withdraw
     }
 
-    // 3. Captains: early withdrawal & tactical stance polish
+    // Captains: local early withdrawal
     for (const cap of G.offs) {
       if (cap.rank !== 'cap') continue;
       const side = cap.side, foe = other(side);
-      const myStr = C.offStr[cap.id] || 0;
-      const foeStr = C.locStr[cap.loc][foe] || 0;
-
-      // Early withdrawal if Captain is outnumbered and lost >45% strength
-      if (foeStr > 0.5 && myStr > 0 && myStr < foeStr * 0.72 && myStr < cap.peakStr * 0.55 && cap.stance !== 'retreat') {
-        const safeLoc = W.locs[cap.loc].adj.find(lid => W.locs[lid].owner === side && C.locStr[lid][foe] < 0.3);
-        if (safeLoc >= 0) {
-          S.orderCaptain(cap.id, 'retreat', safeLoc, null);
-        }
+      const my = C.offStr[cap.id] || 0;
+      const foeS = C.locStr[cap.loc][foe];
+      cap.peakStr = Math.max(cap.peakStr, my);
+      if (foeS > 0.5 && my > 0 && my < foeS * 0.55 && my < cap.peakStr * 0.5 && cap.stance !== 'retreat' && !cap.path.length) {
+        const safe = W.locs[cap.loc].adj.find(lid => W.locs[lid].owner === side && C.locStr[lid][foe] < 0.3 && W.regions[W.locs[lid].region].theater === cap.theater);
+        if (safe !== undefined) { setCapTarget(cap, 'retreat', safe, null); G.stats.retreats[side]++; }
       }
-
-      // Ambusher captains automatically take ambush stance when holding in woods
-      if (cap.stance === 'hold' && cap.style === 'ambusher' && W.locs[cap.loc].type === 'woods' && !cap.inCombat) {
-        cap.hidden = true;
-        cap.ambushReady = true;
-      }
-
-      // Once retreated and arrived at safe location, switch back to hold
-      if (cap.stance === 'retreat' && cap.path.length === 0 && foeStr < 0.2) {
-        cap.stance = 'hold';
-        cap.peakStr = myStr;
-      }
+      if (cap.stance === 'retreat' && !cap.path.length && foeS < 0.2) { cap.stance = 'hold'; cap.peakStr = my; }
     }
 
-    // Clean expired warnings
     G.warnings = G.warnings.filter(w => w.until > G.time);
+  }
+
+  function withdraw(gen, why) {
+    const side = gen.side, foe = other(side);
+    const opts = W.regions[gen.region].adj.filter(rid => W.regions[rid].theater === gen.theater && C.regStr[rid][foe] < 0.5 && W.regions[rid].locs.some(l => W.locs[l].owner === side));
+    // prefer own rear
+    opts.sort((a, b) => (side === 0 ? W.regions[b].cy - W.regions[a].cy : W.regions[a].cy - W.regions[b].cy));
+    const to = opts.length ? opts[0] : gen.homeRegion;
+    if (to === gen.region) return;
+    gen.stance = 'retreat'; gen.reason = null; gen.region = to; gen.targetReg = to;
+    gen.retreatUntil = G.time + 20;
+    const safeLoc = W.regions[to].locs.slice().sort((a, b) => (W.locs[b].type === 'base' ? 1 : 0) - (W.locs[a].type === 'base' ? 1 : 0))[0];
+    for (const cap of (C.kids[gen.id] || [])) setCapTarget(cap, 'retreat', safeLoc, null);
+    gen.needsHelp = true;
+    G.stats.retreats[side]++;
+    addEvent(gen.name + ' withdrew to ' + W.regions[to].name + ' (' + why + ')', side, gen.x, gen.y);
+  }
+
+  // ---------- Auto reinforcements (both sides' rear bases feed needy generals) ----------
+  function stepAutoReinforce() {
+    for (let side = 0; side < 2; side++) {
+      // recruit slowly at each owned base
+      for (const l of W.locs) {
+        if (l.type !== 'base' || l.owner !== side) continue;
+
+        const pool = (G.reserves[l.id] = G.reserves[l.id] || []);
+        if (G.supply[side] >= 110 && pool.length < 8) {
+          const pick = Math.random() < 0.5 ? 'inf' : Math.random() < 0.6 ? 'veh' : 'arty';
+          G.supply[side] -= U[pick].cost + 150; pool.push({ type: pick });
+        }
+        if (pool.length >= 4) {
+          const gens = G.offs.filter(g => g.rank === 'gen' && g.side === side && g.theater === l.theater && g.needsHelp && g.helpComing <= 0);
+          if (gens.length) { gens.sort((a, b) => C.offStr[a.id] - C.offStr[b.id]); S.sendReinforcements('base', l.id, gens[0].id); }
+        }
+      }
+    }
   }
 
   // ---------- Convoys ----------
@@ -808,377 +876,83 @@
     for (let i = G.convoys.length - 1; i >= 0; i--) {
       const cv = G.convoys[i];
       if (cv.pathIdx >= cv.path.length) {
-        // Arrived! Join target officer's command
-        const destGen = S.getOfficer(cv.toOffId);
-        if (destGen) {
-          destGen.helpComing = Math.max(0, (destGen.helpComing || 0) - cv.squads.length);
-          const gg = S.getOfficer(destGen.up);
-          if (gg) gg.helpComing = Math.max(0, (gg.helpComing || 0) - cv.squads.length);
-
-          let destCap = cv.toCapId ? S.getOfficer(cv.toCapId) : null;
-          if (!destCap) {
-            const caps = (C.children[destGen.id] || []).slice();
-            caps.sort((a, b) => (C.squadsByCap[a.id].length) - (C.squadsByCap[b.id].length));
-            destCap = caps[0] || null;
-          }
-          if (!destCap) {
-            const locId = W.regions[destGen.region].locs[0];
-            destCap = createCaptain(destGen, locId, 'Capt. R-' + destGen.name.slice(-3), []);
-          }
-          for (const sq of cv.squads) {
-            const def = U[sq.type];
-            const ang = Math.random() * Math.PI * 2;
-            const dx = Math.cos(ang) * 34, dy = Math.sin(ang) * 34;
-            G.units.push({
-              id: nid(),
-              side: cv.side,
-              type: sq.type,
-              cap: destCap.id,
-              x: destCap.x + dx,
-              y: destCap.y + dy,
-              dx, dy,
-              hp: sq.hp || def.hp,
-              maxHp: def.hp,
-              cd: 0.3
-            });
-          }
-          destCap.peakStr += cv.squads.reduce((a, s) => a + U[s.type].str, 0);
-          addEvent('✅ ' + cv.squads.length + ' reinforcements joined ' + cv.toName, cv.side, destCap.x, destCap.y);
-          S.fx.push({ type: 'ping', x: destCap.x, y: destCap.y, col: '#7dffb0', t: 0, dur: 0.9 });
+        const gen = S.getOfficer(cv.toOffId);
+        if (gen) {
+          gen.helpComing = Math.max(0, gen.helpComing - cv.squads.length);
+          let cap = cv.toCapId ? S.getOfficer(cv.toCapId) : null;
+          const caps = (C.kids[gen.id] || []).filter(c => c.rank === 'cap');
+          if (!cap || !caps.includes(cap)) { caps.sort((a, b) => C.squads[a.id].length - C.squads[b.id].length); cap = caps[0]; }
+          if (!cap) cap = createCaptain(gen, W.regions[gen.region].locs[0], []);
+          for (const sq of cv.squads) { const u = addSquad(cap, sq.type, sq.hp); u.x = cap.x + (Math.random() - 0.5) * 60; u.y = cap.y + (Math.random() - 0.5) * 60; if (!C.squads[cap.id]) C.squads[cap.id] = []; C.squads[cap.id].push(u); }
+          addEvent(cv.squads.length + ' reinforcements joined ' + cv.toName, cv.side, cap.x, cap.y);
         }
         G.convoys.splice(i, 1);
         continue;
       }
-
-      const nextLoc = W.locs[cv.path[cv.pathIdx]];
-      const dx = nextLoc.x - cv.x, dy = nextLoc.y - cv.y;
-      const d = Math.hypot(dx, dy);
-      const step = cv.speed * dt;
-      if (d <= step + 8) {
-        cv.x = nextLoc.x; cv.y = nextLoc.y;
-        cv.pathIdx++;
-      } else {
-        cv.x += (dx / d) * step;
-        cv.y += (dy / d) * step;
-      }
+      const nl = W.locs[cv.path[cv.pathIdx]];
+      const dx = nl.x - cv.x, dy = nl.y - cv.y, d = Math.hypot(dx, dy), s = cv.speed * dt;
+      if (d <= s + 8) { cv.x = nl.x; cv.y = nl.y; cv.pathIdx++; } else { cv.x += dx / d * s; cv.y += dy / d * s; }
     }
   }
 
-  // ---------- Captain Movement & Hybrid On-Screen / Off-Screen Combat ----------
-  function isVisible(x, y, vr) {
-    if (!vr) return true;
-    return x >= vr.x0 - 500 && x <= vr.x1 + 500 && y >= vr.y0 - 500 && y <= vr.y1 + 500;
-  }
-
-  function stepCaptainMovement(cap, dt, visible) {
-    const squads = C.squadsByCap[cap.id];
-    if (!squads || !squads.length) return;
-
-    // Move along road path if we have waypoints
-    if (cap.path && cap.path.length > 0) {
-      const nextLoc = W.locs[cap.path[0]];
-      const dx = nextLoc.x - cap.x, dy = nextLoc.y - cap.y;
-      const d = Math.hypot(dx, dy);
-      // Speed is slowest unit in company + road bonus
-      let minSpd = 46;
-      for (const u of squads) if (U[u.type].speed < minSpd) minSpd = U[u.type].speed;
-      const spd = minSpd * 1.25; // road movement
-      if (d <= spd * dt + 14) {
-        cap.x = nextLoc.x; cap.y = nextLoc.y;
-        cap.loc = cap.path.shift();
-        cap.region = W.locs[cap.loc].region;
-      } else {
-        cap.x += (dx / d) * spd * dt;
-        cap.y += (dy / d) * spd * dt;
-      }
-    }
-
-    // Move squads strictly toward their Captain's formation slot
-    if (visible) {
-      for (const u of squads) {
-        const tx = cap.x + u.dx, ty = cap.y + u.dy;
-        const dx = tx - u.x, dy = ty - u.y;
-        const d = Math.hypot(dx, dy);
-        if (d > 4) {
-          const spd = U[u.type].speed * 1.45;
-          const step = Math.min(d, spd * dt);
-          u.x += (dx / d) * step;
-          u.y += (dy / d) * step;
-        }
-      }
-    } else {
-      // Cheap off-screen snap
-      for (const u of squads) {
-        u.x = cap.x + u.dx;
-        u.y = cap.y + u.dy;
-      }
-    }
-  }
-
-  function defenseMult(cap) {
-    const loc = W.locs[cap.loc];
-    let mult = 1.0;
-    if (cap.stance === 'hold' || cap.stance === 'hide' || cap.stance === 'ambush') {
-      mult *= (LOC_TYPES[loc.type] ? LOC_TYPES[loc.type].def : 1.0);
-      mult *= (1 + loc.fort * 0.14);
-    }
-    const terr = W.terrainAt(cap.x, cap.y);
-    if (terr.inWoods) mult *= 1.18;
-    if (terr.onHill) mult *= 1.15;
-    const st = STYLES[cap.style];
-    if (st) mult *= st.defBonus;
-    return mult;
-  }
-
-  function attackMult(cap) {
-    let mult = 1.0;
-    const st = STYLES[cap.style];
-    if (st) mult *= st.atkBonus;
-    if (cap.ambushReady) {
-      mult *= 1.45 * (st ? st.ambushBonus : 1.0);
-    }
-    return mult;
-  }
-
-  function stepOnScreenCombat(dt, vr) {
-    const visibleCaps = G.offs.filter(o => o.rank === 'cap' && isVisible(o.x, o.y, vr));
-    for (const cap of visibleCaps) {
-      cap.inCombat = false;
-      const mySquads = C.squadsByCap[cap.id];
-      if (!mySquads || !mySquads.length) continue;
-
-      // Find nearby enemy captains
-      let foeCaps = [];
-      for (const oc of visibleCaps) {
-        if (oc.side === cap.side) continue;
-        if (dist(cap.x, cap.y, oc.x, oc.y) < 380) foeCaps.push(oc);
-      }
-      if (!foeCaps.length) continue;
-
-      // Hidden captains hold fire until enemy is close (<= 210)
-      if (cap.hidden) {
-        const close = foeCaps.some(fc => dist(cap.x, cap.y, fc.x, fc.y) < 210);
-        if (!close) continue;
-        cap.hidden = false;
-      }
-
-      cap.inCombat = true;
-      const atkM = attackMult(cap);
-      let firedAmbush = false;
-
-      for (const u of mySquads) {
-        u.cd -= dt;
-        if (u.cd > 0) continue;
-        const def = U[u.type];
-        // Pick nearest enemy squad in range
-        let best = null, bestCap = null, bestD = def.range;
-        for (const fc of foeCaps) {
-          if (fc.hidden) continue;
-          const fs = C.squadsByCap[fc.id];
-          for (const eu of fs) {
-            if (eu.hp <= 0) continue;
-            const d = dist(u.x, u.y, eu.x, eu.y);
-            if (d < bestD) { bestD = d; best = eu; bestCap = fc; }
-          }
-        }
-        if (best && bestCap) {
-          const defM = defenseMult(bestCap);
-          const dmg = (def.dps * 0.85 * atkM) / defM;
-          best.hp -= dmg;
-          u.cd = 0.85 + Math.random() * 0.3;
-          firedAmbush = true;
-          S.fx.push({
-            type: u.type === 'arty' ? 'shell' : 'tracer',
-            x1: u.x, y1: u.y, x2: best.x, y2: best.y,
-            side: u.side, t: 0, dur: u.type === 'arty' ? 0.45 : 0.22
-          });
-          if (best.hp <= 0) {
-            S.fx.push({ type: 'boom', x: best.x, y: best.y, side: best.side, t: 0, dur: 0.45 });
-            G.losses[best.side]++;
-          }
-        }
-      }
-      if (firedAmbush && cap.ambushReady) cap.ambushReady = false;
-    }
-  }
-
-  function stepOffScreenCombat(dt, vr) {
-    // Cheap Captain-vs-Captain resolution for off-screen locations
-    for (let lid = 0; lid < W.locs.length; lid++) {
-      const loc = W.locs[lid];
-      if (isVisible(loc.x, loc.y, vr)) continue;
-      const caps = C.capsByLoc[lid];
-      if (!caps || caps.length < 2) continue;
-      const blues = caps.filter(c => c.side === 0 && (C.squadsByCap[c.id].length > 0));
-      const reds  = caps.filter(c => c.side === 1 && (C.squadsByCap[c.id].length > 0));
-      if (!blues.length || !reds.length) continue;
-
-      const applySide = (atks, defs) => {
-        let totalDps = 0;
-        for (const a of atks) {
-          a.inCombat = true;
-          a.hidden = false;
-          const m = attackMult(a);
-          for (const u of C.squadsByCap[a.id]) totalDps += U[u.type].dps * m;
-          a.ambushReady = false;
-        }
-        const targetCap = defs[Math.floor(Math.random() * defs.length)];
-        const dList = C.squadsByCap[targetCap.id];
-        if (!dList || !dList.length) return;
-        const dm = defenseMult(targetCap);
-        let pool = (totalDps * dt) / dm;
-        for (const u of dList) {
-          if (pool <= 0) break;
-          if (u.hp <= 0) continue;
-          const take = Math.min(u.hp, pool);
-          u.hp -= take;
-          pool -= take;
-          if (u.hp <= 0) G.losses[u.side]++;
-        }
-      };
-      applySide(blues, reds);
-      applySide(reds, blues);
-    }
-  }
-
-  function stepCaptures(dt) {
-    for (let i = 0; i < W.locs.length; i++) {
-      const loc = W.locs[i];
-      const bStr = C.locStr[i][0], rStr = C.locStr[i][1];
-      if (bStr > 0.2 && rStr < 0.2 && loc.cap < 100) {
-        loc.cap = clamp(loc.cap + dt * (10 + bStr * 3), -100, 100);
-        if (loc.cap >= 100 && loc.owner !== 0) {
-          loc.owner = 0;
-          addEvent('🔵 Captured ' + loc.name + '!', 0, loc.x, loc.y);
-          S.fx.push({ type: 'ping', x: loc.x, y: loc.y, col: '#3fa9ff', t: 0, dur: 1.0 });
-        }
-      } else if (rStr > 0.2 && bStr < 0.2 && loc.cap > -100) {
-        loc.cap = clamp(loc.cap - dt * (10 + rStr * 3), -100, 100);
-        if (loc.cap <= -100 && loc.owner !== 1) {
-          loc.owner = 1;
-          addEvent('🔴 Red captured ' + loc.name, 1, loc.x, loc.y);
-          S.fx.push({ type: 'ping', x: loc.x, y: loc.y, col: '#ff4d5e', t: 0, dur: 1.0 });
-        }
-      }
-      G.locsState[i].owner = loc.owner;
-      G.locsState[i].cap = loc.cap;
-    }
-
-    // Region ownership follows majority of its key locations
-    let blueRegs = 0, redRegs = 0;
-    for (let ri = 0; ri < W.regions.length; ri++) {
-      const reg = W.regions[ri];
-      let b = 0, r = 0;
-      for (const lid of reg.locs) {
-        if (W.locs[lid].owner === 0) b++; else r++;
-      }
-      if (b >= 3) reg.owner = 0;
-      else if (r >= 3) reg.owner = 1;
-      G.regsOwner[ri] = reg.owner;
-      if (reg.owner === 0) blueRegs++; else redRegs++;
-    }
-    if (blueRegs === W.regions.length) G.winner = 0;
-    else if (redRegs === W.regions.length) G.winner = 1;
-  }
-
-  // ---------- Main Tick ----------
+  // ---------- Step ----------
   S.step = function (rawDt, viewRect) {
     if (!G || G.paused || G.winner >= 0) return;
     const dt = Math.min(0.1, rawDt) * G.speed;
     G.time += dt;
-
     rebuildCache();
-
-    // Decrement order locks
-    for (const o of G.offs) {
-      if (o.orderLock > 0) o.orderLock = Math.max(0, o.orderLock - dt);
-    }
-
-    // Move Captains & Squads
-    for (const o of G.offs) {
-      if (o.rank === 'cap') {
-        stepCaptainMovement(o, dt, isVisible(o.x, o.y, viewRect));
-      }
-    }
-
-    // Move Convoys
+    for (const o of G.offs) if (o.orderLock > 0) o.orderLock = Math.max(0, o.orderLock - dt);
+    for (const o of G.offs) if (o.rank === 'cap') stepCapMove(o, dt, isVisible(o.x, o.y, viewRect));
     stepConvoys(dt);
+    stepCombat(dt, viewRect);
 
-    // On-screen combat every frame
-    stepOnScreenCombat(dt, viewRect);
-
-    // Off-screen combat every 0.5s
-    G.offscreenTimer += dt;
-    if (G.offscreenTimer >= 0.5) {
-      stepOffScreenCombat(G.offscreenTimer, viewRect);
-      G.offscreenTimer = 0;
-    }
-
-    // Remove dead squads & empty captains
+    const before = G.units.length;
     G.units = G.units.filter(u => u.hp > 0);
-    // Keep Generals & Grand Generals alive (they can receive reinforcements), remove empty Captains only if General still has >=1
-    for (let i = G.offs.length - 1; i >= 0; i--) {
-      const o = G.offs[i];
-      if (o.rank === 'cap' && (!C.squadsByCap[o.id] || C.squadsByCap[o.id].length === 0)) {
-        const siblings = C.children[o.up] || [];
-        if (siblings.length > 1) G.offs.splice(i, 1);
+    if (G.units.length !== before) rebuildCache();
+    for (const o of G.offs) if (o.rank === 'gen') {
+      const reg = W.regions[o.region];
+      // a general's region follows where most of its captains are
+      const kids = C.kids[o.id] || [];
+      if (kids.length) {
+        const cnt = {};
+        for (const k of kids) cnt[k.region] = (cnt[k.region] || 0) + 1;
+        let best = o.region, bc = 0;
+        for (const k in cnt) if (cnt[k] > bc) { bc = cnt[k]; best = +k; }
+        if (o.stance !== 'retreat') o.region = best;
       }
     }
 
-    // Capture progress
     stepCaptures(dt);
 
-    // Supply income every 2s
     G.incTimer += dt;
-    if (G.incTimer >= 2.0) {
-      let inc = [0, 0];
-      for (const l of W.locs) inc[l.owner] += (LOC_TYPES[l.type] ? LOC_TYPES[l.type].inc : 1);
-      G.supply[0] += inc[0] * 0.6;
-      G.supply[1] += inc[1] * 0.6;
+    if (G.incTimer >= 2) {
+      const inc = [0, 0];
+      for (const l of W.locs) inc[l.owner] += LOC_TYPES[l.type].inc;
+      G.supply[0] += inc[0] * 0.35; G.supply[1] += inc[1] * 0.35;
       G.incTimer = 0;
     }
-
-    // Officer AI every 1.6s
     G.aiTimer += dt;
-    if (G.aiTimer >= 1.6) {
+    if (G.aiTimer >= 2) {
       rebuildCache();
-      stepOfficerAI();
+      stepAI();
+      G.reinfTimer += G.aiTimer;
+      if (G.reinfTimer >= 12) { stepAutoReinforce(); G.reinfTimer = 0; }
       G.aiTimer = 0;
     }
-
-    // Advance FX
-    for (let i = S.fx.length - 1; i >= 0; i--) {
-      S.fx[i].t += rawDt;
-      if (S.fx[i].t >= S.fx[i].dur) S.fx.splice(i, 1);
-    }
+    for (let i = S.fx.length - 1; i >= 0; i--) { S.fx[i].t += rawDt; if (S.fx[i].t >= S.fx[i].dur) S.fx.splice(i, 1); }
   };
 
-  // ---------- Save / Load ----------
-  S.serialize = function () {
-    if (!G) return null;
-    return JSON.stringify(G);
-  };
-
+  S.serialize = function () { return G ? JSON.stringify(G) : null; };
   S.load = function (json) {
     try {
       const data = JSON.parse(json);
-      if (!data || !data.seed || !Array.isArray(data.offs)) return false;
-      W = GF.generateWorld(data.seed);
-      S.W = W;
-      if (data.locsState) {
-        data.locsState.forEach((ls, i) => {
-          if (W.locs[i]) { W.locs[i].owner = ls.owner; W.locs[i].fort = ls.fort; W.locs[i].cap = ls.cap; }
-        });
-      }
-      if (data.regsOwner) {
-        data.regsOwner.forEach((ow, i) => { if (W.regions[i]) W.regions[i].owner = ow; });
-      }
+      if (!data || data.v !== 2 || !Array.isArray(data.offs)) return false;
+      W = GF.generateWorld(data.seed); S.W = W;
+      (data.locsState || []).forEach((ls, i) => { if (W.locs[i]) { W.locs[i].owner = ls.owner; W.locs[i].fort = ls.fort; W.locs[i].cap = ls.cap; } });
       G = S.G = data;
       S.fx.length = 0;
       rebuildCache();
       return true;
-    } catch (e) {
-      return false;
-    }
+    } catch (e) { return false; }
   };
 })();

@@ -6,7 +6,7 @@
   const V = GF.View;
   const audio = GF.createAudio();
 
-  const SAVE_KEY = 'grand-front-save-v1';
+  const SAVE_KEY = 'grand-front-save-v2';
   const SPEEDS = [
     { v: 0.25, label: '🐌¼×' },
     { v: 0.5,  label: '🐢½×' },
@@ -113,23 +113,35 @@
   function showCtx(sx, sy, choices) {
     const el = $('ctx');
     el.innerHTML = '';
-    for (const ch of choices) {
+    const n = choices.length;
+    // small pills arranged in an arc around the tapped spot
+    const R = 62;
+    const angles = n === 2 ? [-150, -30] : [-160, -90, -20];
+    el.style.left = '0px'; el.style.top = '0px';
+    choices.forEach((ch, i) => {
       const b = document.createElement('button');
       b.textContent = ch.label;
       if (ch.cls) b.className = ch.cls;
-      b.onclick = () => {
+      b.onclick = (e) => {
+        e.stopPropagation();
         audio.order();
         ch.run();
         hideCtx();
         saveGame();
       };
       el.appendChild(b);
-    }
+      const a = angles[i] * Math.PI / 180;
+      let px = sx + Math.cos(a) * R, py = sy + Math.sin(a) * R;
+      px = clamp(px, 44, window.innerWidth - 44);
+      py = clamp(py, 64, window.innerHeight - 90);
+      b.style.left = px + 'px';
+      b.style.top = py + 'px';
+    });
+    const dot = document.createElement('i');
+    dot.className = 'ctxdot';
+    dot.style.left = sx + 'px'; dot.style.top = sy + 'px';
+    el.appendChild(dot);
     el.hidden = false;
-    const x = clamp(sx - 60, 10, window.innerWidth - 260);
-    const y = clamp(sy - 56, 56, window.innerHeight - 130);
-    el.style.left = x + 'px';
-    el.style.top = y + 'px';
   }
 
   // ---------- Direct Tap Handling ----------
