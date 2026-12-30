@@ -3,8 +3,8 @@
 (function () {
   const GF = window.GF = window.GF || {};
 
-  GF.WORLD_W = 12000;
-  GF.WORLD_H = 8000;
+  GF.WORLD_W = 9200;
+  GF.WORLD_H = 9200;
 
   GF.rng = function (seed) {
     let a = seed >>> 0;
@@ -81,7 +81,7 @@
   GF.generateWorld = function (seed) {
     const r = GF.rng(seed || 42);
     const W = GF.WORLD_W, H = GF.WORLD_H;
-    const padX = 550, padY = 420;
+    const padX = 360, padY = 360;
     const usableW = W - padX * 2;
     const usableH = H - padY * 2;
     const thH = usableH / 4;

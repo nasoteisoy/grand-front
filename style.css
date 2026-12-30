@@ -37,7 +37,7 @@ html, body {
 /* Guided first minute strip */
 #tour {
   position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 44px); left: 50%;
-  transform: translateX(-50%); max-width: calc(100vw - 24px);
+  transform: translateX(-50%); width: min(370px, calc(100vw - 20px)); justify-content: space-between;
   background: rgba(22, 62, 108, 0.94); border: 1.5px solid #7cc4ff;
   border-radius: 16px; padding: 7px 12px; font-size: 12px; font-weight: 600;
   display: flex; align-items: center; gap: 8px; z-index: 25;

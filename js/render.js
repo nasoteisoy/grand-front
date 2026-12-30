@@ -267,10 +267,17 @@
     const p = V.w2s(o.x, o.y);
     if (p.x < -80 || p.x > V.W + 80 || p.y < -80 || p.y > V.H + 80) return;
 
-    const isGG = o.rank === 'gg', isGen = o.rank === 'gen';
-    const w = isGG ? 116 : isGen ? 104 : 84;
-    const h = isGG ? 44 : isGen ? 38 : 30;
-    const bx = p.x - w * 0.5, by = p.y - h * 0.5;
+    const isGG = o.rank === 'gg', isGen = o.rank === 'gen', isCap = o.rank === 'cap';
+    const compact = V.W < 500;
+    const w = isGG ? (compact ? 94 : 116) : isGen ? (compact ? 92 : 104) : (compact ? 78 : 86);
+    const h = isGG ? (compact ? 36 : 44) : isGen ? (compact ? 34 : 38) : 28;
+    const bx = p.x - w * 0.5;
+    const by = isCap ? (p.y - h - 26) : (p.y - h * 0.5);
+    if (isCap) {
+      g.strokeStyle = COL[o.side];
+      g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(p.x, by + h); g.lineTo(p.x, p.y - 10); g.stroke();
+    }
 
     // Pulse ring if selected or valid target
     if (selected || validTarget || isReinforceTarget) {
@@ -414,6 +421,7 @@
     const selBase = (V.sel && V.sel.kind === 'base') ? W.locs[V.sel.id] : null;
     const valid = selOff ? S.getValidTargets(selOff.id) : { regions: [], locs: [], officers: [] };
     const highlightedCaps = new Set(selOff ? S.getCaptainsUnder(selOff.id).map(c => c.id) : []);
+    const pendingProposals = [];
 
     g.save();
     g.scale(V.dpr, V.dpr);
@@ -557,28 +565,11 @@
     for (const o of G.offs) {
       const isSelChain = selOff && (o.id === selOff.id || highlightedCaps.has(o.id) || o.up === selOff.id);
 
-      // Grand General Proposals (pulsing gold dashed arrow with on-map ✅ / ✕)
+      // Grand General Proposals (arrow now, buttons drawn on top after badges)
       if (o.rank === 'gg' && o.side === 0 && o.proposal && (tier === 'continent' || isSelChain)) {
         const tr = W.regions[o.proposal.targetReg];
         drawPlanArrow(o.x, o.y, tr.cx, tr.cy, '#ffd166', true, o.proposal.reason, true);
-        const mp = V.w2s((o.x + tr.cx) * 0.5, (o.y + tr.cy) * 0.5);
-        // On-map Approve & Dismiss pills
-        const ay = mp.y - 24;
-        g.fillStyle = '#2ec4b6';
-        roundRect(g, mp.x - 42, ay - 12, 54, 24, 12); g.fill();
-        g.fillStyle = '#061a1c';
-        g.font = '700 11px system-ui, sans-serif';
-        g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillText('✅ Go', mp.x - 15, ay);
-        V.proposalBtns.push({ action: 'approve', ggId: o.id, x: mp.x - 46, y: ay - 16, w: 62, h: 32 });
-
-        g.fillStyle = 'rgba(20, 28, 40, 0.9)';
-        g.strokeStyle = '#ffd166';
-        g.lineWidth = 1.4;
-        roundRect(g, mp.x + 16, ay - 12, 26, 24, 12); g.fill(); g.stroke();
-        g.fillStyle = '#ffd166';
-        g.fillText('✕', mp.x + 29, ay);
-        V.proposalBtns.push({ action: 'dismiss', ggId: o.id, x: mp.x + 14, y: ay - 16, w: 32, h: 32 });
+        pendingProposals.push({ gg: o, tr });
       }
 
       // Active orders arrows
@@ -643,6 +634,27 @@
       const isValid = valid.officers.includes(o.id);
       const isReinforce = (selBase && o.side === 0) || (selOff && selOff.side === 0 && o.side === 0 && o.id !== selOff.id && o.needsHelp);
       drawOfficerBadge(o, str, maxStr, isSel, isValid, isReinforce);
+    }
+
+    // 9b. Proposal Approve/Dismiss pills (always on top of badges!)
+    for (const pp of pendingProposals) {
+      const mp = V.w2s((pp.gg.x + pp.tr.cx) * 0.5, (pp.gg.y + pp.tr.cy) * 0.5);
+      const ay = mp.y - 26;
+      g.fillStyle = '#2ec4b6';
+      roundRect(g, mp.x - 44, ay - 13, 56, 26, 13); g.fill();
+      g.fillStyle = '#061a1c';
+      g.font = '700 11px system-ui, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('✅ Go', mp.x - 16, ay);
+      V.proposalBtns.push({ action: 'approve', ggId: pp.gg.id, x: mp.x - 48, y: ay - 17, w: 64, h: 34 });
+
+      g.fillStyle = 'rgba(14, 24, 38, 0.95)';
+      g.strokeStyle = '#ffd166';
+      g.lineWidth = 1.6;
+      roundRect(g, mp.x + 16, ay - 13, 28, 26, 13); g.fill(); g.stroke();
+      g.fillStyle = '#ffd166';
+      g.fillText('✕', mp.x + 30, ay);
+      V.proposalBtns.push({ action: 'dismiss', ggId: pp.gg.id, x: mp.x + 14, y: ay - 17, w: 34, h: 34 });
     }
 
     // 10. Battle FX (tracers, artillery shells, explosions, order pings)
