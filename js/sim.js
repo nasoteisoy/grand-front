@@ -314,6 +314,11 @@
     if (stance === 'attack') {
       gg.lastAttack = G.time;
       G.stats.attacks[gg.side]++;
+      if (gg.reason !== 'player') {
+        const lead = (C.kids[gg.id] || []).find(g => g.front);
+        const mine = (C.kids[gg.id] || []).reduce((t, g) => t + (g.stance === 'attack' || g === lead ? C.offStr[g.id] : 0), 0);
+        if (lead && mine < C.regStr[targetRegId][other(gg.side)] * 0.8) G.stats.badAttacks[gg.side]++;
+      }
       const rc = G.stats.reasons[gg.side]; rc[gg.reason] = (rc[gg.reason] || 0) + 1;
       // supporting general moves up to the vacated front if it is safe
       const sup = gens.find(g => g !== lead);
@@ -650,51 +655,62 @@
   }
 
   // strength a side can bring to a region: generals in it + adjacent generals in same theater
-  function forceNear(rid, side) {
-    let s = 0;
-    for (const g of G.offs) {
-      if (g.rank !== 'gen' || g.side !== side) continue;
-      if (g.region === rid) s += C.offStr[g.id];
-      else if (W.regions[rid].adj.includes(g.region) && W.regions[g.region].theater === W.regions[rid].theater) s += C.offStr[g.id] * 0.5;
+  // Enemy strength that can defend region rid: troops standing in it, troops moving into it,
+  // plus nearby enemy generals in the same theater (partial weight).
+  function enemyDefenders(rid, foe) {
+    let s = C.regStr[rid][foe];
+    for (const c of G.offs) {
+      if (c.rank !== 'cap' || c.side !== foe || !c.path.length) continue;
+      const dest = W.locs[c.path[c.path.length - 1]];
+      if (dest.region === rid && c.region !== rid) s += C.offStr[c.id];
     }
-    return s;
+    let near = 0;
+    for (const g of G.offs) {
+      if (g.rank !== 'gen' || g.side !== foe || g.region === rid) continue;
+      if (W.regions[rid].adj.includes(g.region) && W.regions[g.region].theater === W.regions[rid].theater) near += C.offStr[g.id];
+    }
+    return { here: s, total: s + near * 0.35 };
   }
+  function forceNear(rid, side) { return enemyDefenders(rid, side).total; }
 
   function attackReason(gen, targetReg) {
     const side = gen.side, foe = other(side);
     const my = C.offStr[gen.id] || 0;
-    const enemy = forceNear(targetReg, foe);
+    const ed = enemyDefenders(targetReg, foe);
+    const enemy = ed.total;
     const st = STYLES[gen.style];
     if (my < 3) return null;
-    if (my >= Math.max(4, enemy * st.atkRatio)) return enemy < 1.5 ? 'seize' : 'edge';
-    if (my >= 3 && enemy < 1.5) return 'seize';
+    if (G.time < (gen.noAttackUntil || 0)) return null;
+    if (ed.here < 1.5 && my >= 3 && my >= enemy * 1.0) return 'seize';
+    if (my >= Math.max(4, enemy * st.atkRatio)) return 'edge';
     if (my < enemy * 0.85) return null; // never attack clearly outnumbered
-    if (convoyETA(gen.id, side) < 30 && my >= enemy * 0.85) return 'timed';
-    const foeGens = G.offs.filter(g => g.rank === 'gen' && g.side === foe && g.region === targetReg);
-    if (foeGens.some(fg => convoyETA(fg.id, foe) < 40) && my >= enemy * 0.9) return 'preempt';
+    if (convoyETA(gen.id, side) < 30 && my + 3 >= enemy * 1.1) return 'timed';
+    const foeGens = G.offs.filter(g => g.rank === 'gen' && g.side === foe && (g.region === targetReg || W.regions[targetReg].adj.includes(g.region)));
+    if (foeGens.some(fg => convoyETA(fg.id, foe) < 40) && my >= enemy * 0.95) return 'preempt';
     const foeBasePool = W.locs.some(l => l.type === 'base' && l.owner === foe && l.theater === gen.theater && (G.reserves[l.id] || []).length >= 4);
-    if (foeBasePool && foeGens.some(fg => fg.needsHelp) && my >= enemy * 0.95) return 'preempt';
-    if (foeGens.some(fg => fg.stance === 'retreat' || (fg.stance === 'advance' && fg.pathMoving)) && my >= enemy * 0.88) return 'offguard';
+    if (foeBasePool && foeGens.some(fg => fg.needsHelp) && my >= enemy * 1.0) return 'preempt';
+    if (foeGens.some(fg => fg.stance === 'retreat') && my >= enemy * 0.9) return 'offguard';
     const friendAttacking = G.offs.some(g => g.rank === 'gen' && g.side === side && g.id !== gen.id && g.stance === 'attack' && Math.abs(g.theater - gen.theater) === 1);
-    if (friendAttacking && my >= enemy * 0.9) return (gen.style === 'flanker' || gen.style === 'ambusher') ? 'feint' : 'pin';
+    if (friendAttacking && my >= enemy * 0.95) return (gen.style === 'flanker' || gen.style === 'ambusher') ? 'feint' : 'pin';
     return null;
   }
   S.attackReason = attackReason;
 
   // Rear general joins a planned offensive when the front general alone has no edge.
   function supportFor(gg, gen) {
-    return (C.kids[gg.id] || []).find(g => g !== gen && !g.front && g.stance !== 'retreat' && g.stance !== 'attack' && C.offStr[g.id] >= 4);
+    return (C.kids[gg.id] || []).find(g => g !== gen && !g.front && g.stance !== 'retreat' && g.stance !== 'attack' && C.offStr[g.id] >= 4 && G.time >= (g.noAttackUntil || 0));
   }
   function planReason(gg, gen, tr) {
     const r0 = attackReason(gen, tr);
     if (r0) return { reason: r0, support: null };
+    if (G.time < (gen.noAttackUntil || 0)) return null;
     const sup = supportFor(gg, gen);
     if (!sup || !gen.front) return null;
     const side = gen.side, foe = other(side);
     const my = C.offStr[gen.id] + C.offStr[sup.id] * 0.9;
-    const enemy = C.regStr[tr][foe] + 0.25 * Math.max(0, forceNear(tr, foe) - C.regStr[tr][foe]);
-    if (my >= Math.max(4, enemy * Math.max(1.2, STYLES[gen.style].atkRatio - 0.08))) return { reason: 'edge', support: sup };
-    if (my >= enemy * 0.9 && convoyETA(gen.id, side) < 30) return { reason: 'timed', support: sup };
+    const enemy = enemyDefenders(tr, foe).total;
+    if (my >= Math.max(4, enemy * Math.max(1.2, STYLES[gen.style].atkRatio - 0.08))) return { reason: enemyDefenders(tr, foe).here < 1.5 ? 'seize' : 'edge', support: sup };
+    if (my + 3 >= enemy * 1.15 && convoyETA(gen.id, side) < 30) return { reason: 'timed', support: sup };
     return null;
   }
 
@@ -704,7 +720,6 @@
     sup.orderLock = 90;
     sup.supporting = true;
   }
-
   function launchAttack(gg, gen, targetReg, reason, support) {
     if (gg.side === 0 && !gg.auto) {
       if (G.time < (gg.dismissedUntil || 0)) return;
@@ -844,6 +859,7 @@
     if (to === gen.region) return;
     gen.stance = 'retreat'; gen.reason = null; gen.region = to; gen.targetReg = to;
     gen.retreatUntil = G.time + 20;
+    gen.noAttackUntil = G.time + 150;
     const safeLoc = W.regions[to].locs.slice().sort((a, b) => (W.locs[b].type === 'base' ? 1 : 0) - (W.locs[a].type === 'base' ? 1 : 0))[0];
     for (const cap of (C.kids[gen.id] || [])) setCapTarget(cap, 'retreat', safeLoc, null);
     gen.needsHelp = true;

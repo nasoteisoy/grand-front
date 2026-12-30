@@ -275,14 +275,14 @@
     const hidden = cap && cap.hidden && u.side === 0;
     g.globalAlpha = hidden ? 0.55 : 1;
     if (u.type === 'inf') {
-      const n = 6, spread = clamp(15 * z, 3.2, 13), dot = clamp(3.6 * z, 1.1, 3.2);
+      const n = 6, spread = clamp(17 * z, 5, 15), dot = clamp(4.2 * z, 1.9, 3.6);
       g.fillStyle = COL[u.side];
       for (let i = 0; i < n; i++) {
         const a = i * 2.399 + u.seed, d = spread * (0.35 + 0.65 * ((i * 7) % 5) / 5);
         g.beginPath(); g.arc(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, dot, 0, Math.PI * 2); g.fill();
       }
     } else if (u.type === 'veh') {
-      const s = clamp(9 * z, 2.6, 8);
+      const s = clamp(10 * z, 3.6, 8.5);
       g.fillStyle = COL[u.side]; g.strokeStyle = DK[u.side]; g.lineWidth = 1;
       for (let i = 0; i < 3; i++) {
         const ox = (i - 1) * s * 2.3, oy = (i === 1 ? -1 : 1) * s * 0.7;
@@ -290,7 +290,7 @@
         if (z > 0.5) { g.fillStyle = LT[u.side]; g.fillRect(p.x + ox - s * 0.2, p.y + oy - s * 1.1, s * 0.4, s * 0.7); g.fillStyle = COL[u.side]; }
       }
     } else {
-      const s = clamp(8 * z, 2.4, 7);
+      const s = clamp(9 * z, 3.4, 7.5);
       g.fillStyle = COL[u.side];
       for (let i = 0; i < 3; i++) {
         const ox = (i - 1) * s * 2.4;
