@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>Grand Front</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%233fa9ff'/></svg>">
+  <link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+  <canvas id="cv"></canvas>
+
+  <div id="hud" hidden>
+    <div id="top">
+      <div class="pill" id="pSup">📦 220</div>
+      <div class="pill" id="pReg">🔵 8 · 🔴 8</div>
+      <div class="sp"></div>
+      <button id="bBuild" title="Build & Recruit">🏗️<span>Build</span></button>
+      <button id="bStats" title="Theater Stats & Auto">📊<span>Stats</span></button>
+      <button id="bSet" title="Settings">⚙️</button>
+    </div>
+
+    <div id="tour" hidden>
+      <span id="tourTxt"></span>
+      <button id="tourX" aria-label="Dismiss guide">✕</button>
+    </div>
+
+    <div id="warnBar" hidden></div>
+
+    <div id="pace">
+      <button id="bPause" title="Pause">⏸</button>
+      <button id="bSpeed" title="Game speed">🐢½×</button>
+    </div>
+
+    <div id="nav">
+      <button id="bTier" title="Cycle zoom view">🗺️ Continent</button>
+      <button id="bIn" title="Zoom in">＋</button>
+      <button id="bOut" title="Zoom out">－</button>
+    </div>
+
+    <!-- Slim non-blocking selection strip (never covers the map) -->
+    <div id="selBar" hidden></div>
+
+    <!-- Contextual 2-3 order pills right next to tapped spot -->
+    <div id="ctx" hidden></div>
+
+    <!-- Expandable group drawer (Build / Stats / Settings) -->
+    <div id="drawer" hidden></div>
+
+    <div id="toast" hidden></div>
+  </div>
+
+  <div id="start">
+    <div class="card">
+      <div class="badge-row"><span>⭐</span><span>🎖️</span><span>🪖</span></div>
+      <h1>Grand Front</h1>
+      <p class="sub">One huge continent. Four Grand Generals. Direct orders.</p>
+      <ul class="how">
+        <li><span>⭐</span>Tap an officer to highlight their army &amp; plans</li>
+        <li><span>🎯</span>Tap an enemy to attack, or a spot to Hold / Ambush</li>
+        <li><span>🔍</span>Pinch or scroll to zoom: Continent → Region → Battle</li>
+        <li><span>🚚</span>Tap a Base, then an officer to send reinforcements</li>
+      </ul>
+      <div class="start-btns">
+        <button id="bCont" class="primary" hidden>▶️ Continue War</button>
+        <button id="bNew" class="primary">⚔️ New War</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="win" hidden>
+    <div class="card">
+      <h2 id="winTitle">Victory!</h2>
+      <p id="winSub"></p>
+      <button id="bAgain" class="primary">⚔️ New War</button>
+    </div>
+  </div>
+
+  <script src="js/audio.js?v=1"></script>
+  <script src="js/brain.js?v=1"></script>
+  <script src="js/world.js?v=1"></script>
+  <script src="js/sim.js?v=1"></script>
+  <script src="js/render.js?v=1"></script>
+  <script src="js/ui.js?v=1"></script>
+</body>
+</html>
